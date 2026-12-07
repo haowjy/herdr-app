@@ -75,8 +75,8 @@ test("closing a panel that is unavailable in this layout preserves its saved cho
   const h = await harness();
   h.data.set("panels", '{"s2":"prs"}');
   const tabs = h.tabs();
-  tabs.syncPanel({ id: "s1" }, { hidden: false }, { active: "files" }, ["files"], h.cx);
-  tabs.syncPanel({ id: "s2" }, { hidden: false }, { active: "files" }, ["files"], h.cx);
+  tabs.syncPanel({ id: "s1" }, { hidden: false }, { active: "files", children: [{ id: "files" }] }, ["files"], h.cx);
+  tabs.syncPanel({ id: "s2" }, { hidden: false }, { active: "files", children: [{ id: "files" }] }, ["files"], h.cx);
   expect(h.actions).toEqual([["layout.hide", { id: "panel" }]]);
   tabs.syncPanel({ id: "s2" }, { hidden: true }, {}, ["files"], h.cx);
   expect(JSON.parse(h.data.get("panels")!)).toEqual({ s1: "files", s2: "prs" });
