@@ -1970,3 +1970,5 @@ fn status_bar_counts_agents_in_the_singular_and_the_plural(cx: &mut TestAppConte
     assert!(tree.contains("2 agents"), "two agents are plural: {tree}");
     assert!(tree.contains("2 need you") && !tree.contains("2 needs you"), "two blocked agents need you: {tree}");
 }
+
+include!("layout_blocks_render_tests.rs");

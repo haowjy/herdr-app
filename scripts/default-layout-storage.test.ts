@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import * as panels from "../defaults/mods/sheet-tabs/panels.js";
 
 async function load(mod: string, file: string, name: string, bindings = {}) {
   const url = new URL("../defaults/mods/" + mod + "/" + file, import.meta.url);
@@ -15,7 +16,7 @@ async function harness() {
   const after = new Map<number, ((context: unknown) => void)[]>();
   const delay = Promise.withResolvers<void>();
   const globals = {
-    View: class {}, checking: () => false, ScrollHandle: { new: () => ({}) },
+    ...panels, View: class {}, checking: () => false, ScrollHandle: { new: () => ({}) },
     localStorage: {
       getItem: (key: string) => data.get(key),
       setItem: (key: string, value: string) => data.set(key, value),
