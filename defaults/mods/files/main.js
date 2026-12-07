@@ -2,6 +2,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, offerFile, theme, settings, window, props } from "herdr";
+import { RowsMenu, loadPasteMods, onKeyDown, openRows } from "./actions.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -85,6 +86,10 @@ async function directory(path, on) {
 
 export default class Files extends View {
   init(_props, cx) {
+    if (props()?.menu) return void (this.popup = new RowsMenu(cx));
+    this.focus = cx.focus_handle();
+    this.pasteMods = [];
+    loadPasteMods(this, cx);
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
@@ -146,7 +151,7 @@ export default class Files extends View {
       }
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
-      this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.limited = false;
+      this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.limited = false; this.selected = null;
       this.loading = false;
       if (saved?.file) this.show(saved.file, cx);
     }
@@ -269,8 +274,14 @@ export default class Files extends View {
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
-      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.open(path, cx))
+      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
+        .when(path === this.selected, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+        .on_click((_e, cx) => { this.selected = null; entry.dir ? this.toggle(path, cx) : this.open(path, cx); })
+        .on_mouse_down("right", (_e, cx) => {
+          cx.stop_propagation();
+          const target = { path: under(this.root, path), on: this.on ?? null, dir: this.root, isDir: entry.dir };
+          cx.spawn(async () => openRows(target).catch(e => console.error(`files rows: ${e}`)));
+        })
         .child(entry.dir ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(svg(`mods/files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
         .child(div().flex_1().min_w(0).truncate().child(entry.name))
@@ -281,12 +292,15 @@ export default class Files extends View {
   }
 
   render(cx) {
+    if (this.popup) return this.popup.render(cx);
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme();
     const font = this.code ? settings() : null;
     const bare = props()?.bare === true;
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+      .track_focus(this.focus).on_key_down((e, cx) => onKeyDown(this, e, cx))
+      .on_mouse_down("left", (_e, cx) => { if (this.pasteMods.length) this.focus.focus(); loadPasteMods(this, cx); })
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))
