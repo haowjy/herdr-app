@@ -1488,6 +1488,9 @@ All of it is in `herdr.d.ts`. In short:
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
 `import * as fs from "fs/promises"` (read in home, write under `~/.config/herdr-app`).
+`fs.stat(path)` gives `size`, `mtimeMs`, `isFile()`, `isDirectory()` without reading the file;
+`fs.readFile(path, { position, length })` reads a byte range as bytes, e.g. a large file's first 64 KiB;
+with `encoding: "utf8"` the range itself must be valid UTF-8, and one that cuts a character rejects.
 
 ## herdr-core (`hc`)
 

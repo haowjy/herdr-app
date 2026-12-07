@@ -65,9 +65,15 @@ import * as fs from "fs/promises";
 export default class Probe extends View {
   init(_props, cx) {
     this.state = "pending";
+    // Each call is tried on its own, so one that slips through is named.
+    const calls = [__CALLS__];
     cx.spawn(async (cx) => {
-      try { await fs.readFile("__PATH__"); this.state = "unexpectedly allowed"; }
-      catch (error) { this.state = `rejected:${error.message}`; }
+      const outcomes = [];
+      for (const call of calls) {
+        try { await call(); outcomes.push("unexpectedly allowed"); }
+        catch (error) { outcomes.push(`rejected:${error.message}`); }
+      }
+      this.state = outcomes.join("\n");
       cx.notify();
     });
   }
@@ -162,6 +168,126 @@ fn an_oversized_read_is_refused_by_name(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+/// `stat` answers without reading, and a range reads only its bytes: from a
+/// file over the whole-read ceiling, past its end, and refused by name when the
+/// range itself is over the ceiling.
+const RANGE_PROBE: &str = r#"
+import { div, View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import * as fs from "fs/promises";
+
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      try {
+        const file = await fs.stat("digits.txt");
+        const folder = await fs.stat(".");
+        const big = await fs.stat("big.bin");
+        const fresh = Math.abs(file.mtimeMs - Date.now()) < 600000;
+        const middle = await fs.readFile("digits.txt", { position: 3, length: 4, encoding: "utf8" });
+        const rest = await fs.readFile("digits.txt", { position: 8 });
+        const past = await fs.readFile("digits.txt", { position: 2 ** 40, length: 5 });
+        const head = await fs.readFile("big.bin", { length: 2 });
+        const tail = await fs.readFile("big.bin", { position: big.size - 4 });
+        const empty = await fs.readFile("digits.txt", { position: 2, length: 0 });
+        let linked;
+        try { const link = await fs.stat("link.txt"); linked = `${link.size}:${link.isFile()}`; }
+        catch (error) { linked = "no link"; }
+        let overCap;
+        try { await fs.readFile("big.bin", { position: 1 }); overCap = "allowed"; }
+        catch (error) { overCap = error.message.includes("from byte 1"); }
+        let split;
+        try { await fs.readFile("accent.txt", { length: 2, encoding: "utf8" }); split = "decoded"; }
+        catch (error) { split = error.message.includes("UTF-8"); }
+        const refusals = [];
+        for (const options of [
+          { length: 64 * 1024 * 1024 + 1 }, { position: -1 }, { position: 1.5 }, { start: 0 },
+          { position: NaN }, { length: Infinity }, { position: 2 ** 53 },
+        ]) {
+          try { await fs.readFile("digits.txt", options); refusals.push("allowed"); }
+          catch (error) { refusals.push(error.name); }
+        }
+        let missing;
+        try { await fs.stat("missing.txt"); missing = "found"; }
+        catch (error) { missing = error.message.includes("missing.txt"); }
+        this.state = [
+          `${file.size}:${file.isFile()}:${file.isDirectory()}:${fresh}`,
+          `${folder.isFile()}:${folder.isDirectory()}`,
+          big.size,
+          middle,
+          [...rest].join(","),
+          past.length,
+          [...head].join(","),
+          [...tail].join(","),
+          empty.length,
+          linked,
+          overCap,
+          split,
+          refusals.join(","),
+          missing,
+        ].join("|");
+      } catch (error) {
+        this.state = `failed: ${error.message}`;
+      }
+      cx.notify();
+    });
+  }
+
+  render() {
+    return v_flex().child(this.state);
+  }
+}
+"#;
+
+#[gpui::test]
+fn stat_and_ranged_reads_reach_past_the_read_ceiling(cx: &mut TestAppContext) {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+
+    let directory =
+        std::env::temp_dir().join(format!("gpui-shell-fs-range-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("a granted root");
+    std::fs::write(directory.join("digits.txt"), "0123456789").expect("digits");
+    // Bytes 61 C3 A9: two bytes from the start cut `é` in half.
+    std::fs::write(directory.join("accent.txt"), "aé").expect("accent");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("digits.txt", directory.join("link.txt")).expect("in-root link");
+    let linked = if cfg!(unix) { "10:true" } else { "no link" };
+
+    // Sparse, and one byte over a whole read's limit plus four marked bytes at
+    // its end: reading those must not mean reading the rest.
+    let size = 64 * 1024 * 1024 + 4;
+    let mut big = std::fs::File::create(directory.join("big.bin")).expect("a large file");
+    big.set_len(size).expect("a large length");
+    big.seek(SeekFrom::Start(size - 4)).expect("seek");
+    big.write_all(&[1, 2, 3, 4]).expect("marked tail");
+    drop(big);
+
+    cx.update(crate::init);
+    crate::set_capabilities(Capabilities::new().read_roots([directory.clone()]));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let view_type = runtime.load_source("range.js", RANGE_PROBE).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view = context
+        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+        .expect("instantiate");
+    context.run_until_parked();
+    draw(&mut context, &view);
+
+    let rendered = snapshot_text(&mut context, &view);
+    assert!(
+        rendered.contains(&format!(
+            "10:true:false:true|false:true|{size}|3456|56,57|0|0,0|1,2,3,4|0|{linked}|true|true|\
+             RangeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError|true"
+        )),
+        "{rendered}"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 #[gpui::test]
 fn an_oversized_write_is_refused_before_reaching_disk(cx: &mut TestAppContext) {
     let directory =
@@ -197,9 +323,18 @@ fn an_oversized_write_is_refused_before_reaching_disk(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn fs_is_denied_by_default_through_the_javascript_module(cx: &mut TestAppContext) {
-    let rendered = denial_probe(cx, Capabilities::new(), "notes.txt");
-    assert!(
-        rendered.contains("rejected:") && rendered.contains("capabilities.fs.read"),
+    let rendered = denial_probe(
+        cx,
+        Capabilities::new(),
+        &[
+            r#"fs.readFile("notes.txt")"#,
+            r#"fs.readFile("notes.txt", { position: 0, length: 4 })"#,
+            r#"fs.stat("notes.txt")"#,
+        ],
+    );
+    assert_eq!(
+        rendered.matches("capabilities.fs.read").count(),
+        3,
         "{rendered}"
     );
 }
@@ -221,19 +356,31 @@ fn fs_module_cannot_follow_a_symlink_out_of_a_granted_root(cx: &mut TestAppConte
     let rendered = denial_probe(
         cx,
         Capabilities::new().read_roots([root]),
-        "escape/secret.txt",
+        &[
+            r#"fs.readFile("escape/secret.txt")"#,
+            r#"fs.readFile("escape/secret.txt", { position: 1, length: 3 })"#,
+            r#"fs.stat("escape/secret.txt")"#,
+            r#"fs.stat("escape")"#,
+            r#"fs.stat("../outside/secret.txt")"#,
+            r#"fs.readFile("../outside/secret.txt", { position: 1, length: 3 })"#,
+        ],
     );
-    assert!(rendered.contains("rejected:"), "{rendered}");
+    assert_eq!(rendered.matches("rejected:").count(), 6, "{rendered}");
     assert!(!rendered.contains("unexpectedly allowed"), "{rendered}");
     let _ = std::fs::remove_dir_all(&base);
 }
 
-fn denial_probe(cx: &mut TestAppContext, capabilities: Capabilities, path: &str) -> String {
+fn denial_probe(cx: &mut TestAppContext, capabilities: Capabilities, calls: &[&str]) -> String {
     cx.update(crate::init);
     crate::set_capabilities(capabilities);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
-    let source = DENIAL_PROBE.replace("__PATH__", path);
+    let calls = calls
+        .iter()
+        .map(|call| format!("() => {call}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = DENIAL_PROBE.replace("__CALLS__", &calls);
     let view_type = runtime.load_source("fs-denial.js", &source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);

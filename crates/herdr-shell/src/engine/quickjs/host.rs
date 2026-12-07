@@ -135,15 +135,19 @@ fn open_url(ctx: Ctx<'_>, url: String) -> JsResult<()> {
 pub(super) fn read_file<'js>(
     ctx: Ctx<'js>,
     path: String,
-    encoding: Opt<Value<'js>>,
+    options: Opt<Value<'js>>,
 ) -> JsResult<Promise<'js>> {
-    let encoding = ReadEncoding::from_value(&ctx, encoding.0)?;
+    let ReadOptions {
+        encoding,
+        position,
+        length,
+    } = ReadOptions::from_value(&ctx, options.0)?;
     let grant = grant(&ctx, &path, Access::Read)?;
     let name = grant.describe();
     let (dir, relative) = grant.into_parts();
 
     scheduler::blocking(&ctx, "fs.readFile(path)", move || {
-        use std::io::Read as _;
+        use std::io::{Read as _, Seek as _, SeekFrom};
 
         // One open through the granted directory, then everything on the handle
         // it returns. Asking a *path* for a size and then asking it again for
@@ -156,20 +160,26 @@ pub(super) fn read_file<'js>(
             .metadata()
             .map(|metadata| metadata.len())
             .map_err(|error| message("read", &name, &error))?;
-        if size > MAX_READ_BYTES {
-            return Err(too_large(&name, size));
+        let remaining = size.saturating_sub(position);
+        if length.is_none() && remaining > MAX_READ_BYTES {
+            return Err(too_large(&name, position, remaining));
+        }
+        if position > 0 {
+            file.seek(SeekFrom::Start(position))
+                .map_err(|error| message("read", &name, &error))?;
         }
 
-        // Bounded by the ceiling rather than by the size just read, so a file
-        // that grows between the two is truncated at the limit instead of being
-        // allowed past it.
-        let mut bytes = Vec::with_capacity(size as usize);
+        // Bounded by the ceiling (a range's length is already under it) rather
+        // than by the size just read, so a file that grows between the two is
+        // truncated at the limit instead of being allowed past it.
+        let limit = length.unwrap_or(MAX_READ_BYTES + 1);
+        let mut bytes = Vec::with_capacity(remaining.min(limit) as usize);
         file.by_ref()
-            .take(MAX_READ_BYTES + 1)
+            .take(limit)
             .read_to_end(&mut bytes)
             .map_err(|error| message("read", &name, &error))?;
         if bytes.len() as u64 > MAX_READ_BYTES {
-            return Err(too_large(&name, bytes.len() as u64));
+            return Err(too_large(&name, position, bytes.len() as u64));
         }
         match encoding {
             ReadEncoding::Bytes => Ok(FileContents::Bytes(bytes)),
@@ -177,6 +187,34 @@ pub(super) fn read_file<'js>(
                 .map(FileContents::Text)
                 .map_err(|error| format!("cannot decode `{name}` as UTF-8: {error}")),
         }
+    })
+}
+
+/// `stat` follows links, as Node's does, but only ones that stay inside the
+/// granted directory: the lookup goes through the same `Dir` a read does.
+pub(super) fn stat<'js>(ctx: Ctx<'js>, path: String) -> JsResult<Promise<'js>> {
+    let grant = grant(&ctx, &path, Access::Read)?;
+    let name = grant.describe();
+    let (dir, relative) = grant.into_parts();
+
+    scheduler::blocking(&ctx, "fs.stat(path)", move || {
+        let metadata = dir
+            .metadata(&relative)
+            .map_err(|error| message("stat", &name, &error))?;
+        let modified = metadata
+            .modified()
+            .map_err(|error| message("stat", &name, &error))?
+            .into_std();
+        let mtime_ms = match modified.duration_since(std::time::UNIX_EPOCH) {
+            Ok(after) => after.as_secs_f64() * 1000.0,
+            Err(before) => -(before.duration().as_secs_f64() * 1000.0),
+        };
+        Ok(Stats {
+            size: metadata.len(),
+            mtime_ms,
+            is_file: metadata.is_file(),
+            is_dir: metadata.is_dir(),
+        })
     })
 }
 
@@ -251,37 +289,97 @@ enum ReadEncoding {
     Utf8,
 }
 
-impl ReadEncoding {
+/// `readFile`'s second argument: an encoding, or `{ encoding, position, length }`.
+///
+/// `position` and `length` name a byte range the way a Node `FileHandle.read`
+/// does. A range past the end of the file reads what is there, which may be
+/// nothing; a `length` over the read ceiling is refused here, so a ranged read
+/// can reach into a file of any size but never returns more than one whole
+/// `readFile` could.
+struct ReadOptions {
+    encoding: ReadEncoding,
+    position: u64,
+    length: Option<u64>,
+}
+
+impl ReadOptions {
     fn from_value<'js>(ctx: &Ctx<'js>, value: Option<Value<'js>>) -> JsResult<Self> {
+        let mut options = Self {
+            encoding: ReadEncoding::Bytes,
+            position: 0,
+            length: None,
+        };
         let Some(value) = value.filter(|value| !value.is_undefined() && !value.is_null()) else {
-            return Ok(Self::Bytes);
+            return Ok(options);
         };
         let encoding = if value.is_string() {
-            String::from_js(ctx, value)?
-        } else if let Some(options) = value.into_object() {
-            for key in options.keys::<String>() {
+            Some(String::from_js(ctx, value)?)
+        } else if let Some(object) = value.into_object() {
+            for key in object.keys::<String>() {
                 let key = key?;
-                if key != "encoding" {
+                if !matches!(key.as_str(), "encoding" | "position" | "length") {
                     return Err(Exception::throw_type(
                         ctx,
-                        &format!("unknown fs.readFile option `{key}`; expected encoding"),
+                        &format!(
+                            "unknown fs.readFile option `{key}`; expected encoding, position or length"
+                        ),
                     ));
                 }
             }
-            options.get::<_, String>("encoding")?
+            if let Some(position) = byte_count(ctx, &object, "position")? {
+                options.position = position;
+            }
+            options.length = byte_count(ctx, &object, "length")?;
+            if let Some(length) = options.length
+                && length > MAX_READ_BYTES
+            {
+                return Err(Exception::throw_range(
+                    ctx,
+                    &format!(
+                        "fs.readFile length {length} is over the {MAX_READ_BYTES}-byte limit; \
+                         read it in smaller ranges"
+                    ),
+                ));
+            }
+            object.get::<_, Option<String>>("encoding")?
         } else {
             return Err(Exception::throw_type(
                 ctx,
-                "fs.readFile encoding must be \"utf8\" or { encoding: \"utf8\" }",
+                "fs.readFile options must be \"utf8\" or { encoding?, position?, length? }",
             ));
         };
-        match encoding.to_ascii_lowercase().as_str() {
-            "utf8" | "utf-8" => Ok(Self::Utf8),
-            _ => Err(Exception::throw_type(
-                ctx,
-                "fs.readFile only supports UTF-8 text decoding",
-            )),
+        if let Some(encoding) = encoding {
+            options.encoding = match encoding.to_ascii_lowercase().as_str() {
+                "utf8" | "utf-8" => ReadEncoding::Utf8,
+                _ => {
+                    return Err(Exception::throw_type(
+                        ctx,
+                        "fs.readFile only supports UTF-8 text decoding",
+                    ));
+                }
+            };
         }
+        Ok(options)
+    }
+}
+
+/// A non-negative whole number of bytes, or absent. JavaScript numbers are
+/// exact only up to 2^53, so anything past that is refused rather than rounded
+/// to a neighbouring offset.
+fn byte_count<'js>(ctx: &Ctx<'js>, object: &Object<'js>, key: &str) -> JsResult<Option<u64>> {
+    let value: Value = object.get(key)?;
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    match value.as_number() {
+        Some(number) if number >= 0.0 && number <= MAX_SAFE_INTEGER && number.fract() == 0.0 => {
+            Ok(Some(number as u64))
+        }
+        _ => Err(Exception::throw_type(
+            ctx,
+            &format!("fs.readFile {key} must be a non-negative whole number of bytes"),
+        )),
     }
 }
 
@@ -451,17 +549,21 @@ fn message(verb: &str, name: &str, error: &std::io::Error) -> String {
     format!("cannot {verb} `{name}`: {error}")
 }
 
-fn too_large(name: &str, size: u64) -> String {
+fn too_large(name: &str, position: u64, bytes: u64) -> String {
+    let what = if position == 0 {
+        format!("`{name}` is {bytes} bytes")
+    } else {
+        format!("`{name}` has {bytes} bytes from byte {position}")
+    };
     format!(
-        "`{name}` is {size} bytes, over the {MAX_READ_BYTES}-byte limit for \
-         fs.readFile; read it in pieces or keep it out of the script"
+        "{what}, over the {MAX_READ_BYTES}-byte limit for fs.readFile; \
+         read it in ranges with {{ position, length }}"
     )
 }
 
 /// One entry of `fs.readdir(..., { withFileTypes: true })`.
 ///
-/// `is_dir` rides along because there is no `stat` in this surface, and without
-/// it every caller would have to guess from the name.
+/// `is_dir` rides along so a listing does not cost a `stat` per entry.
 struct Dirent {
     name: String,
     is_dir: bool,
@@ -472,6 +574,26 @@ impl<'js> IntoJs<'js> for Dirent {
         let object = Object::new(ctx.clone())?;
         object.set("name", self.name)?;
         let is_dir = self.is_dir;
+        object.set("isDirectory", Func::from(move || is_dir))?;
+        Ok(object.into_value())
+    }
+}
+
+/// What `fs.stat` resolves to: Node's `Stats`, cut to the fields a mod uses.
+struct Stats {
+    size: u64,
+    mtime_ms: f64,
+    is_file: bool,
+    is_dir: bool,
+}
+
+impl<'js> IntoJs<'js> for Stats {
+    fn into_js(self, ctx: &Ctx<'js>) -> JsResult<Value<'js>> {
+        let object = Object::new(ctx.clone())?;
+        object.set("size", self.size as f64)?;
+        object.set("mtimeMs", self.mtime_ms)?;
+        let (is_file, is_dir) = (self.is_file, self.is_dir);
+        object.set("isFile", Func::from(move || is_file))?;
         object.set("isDirectory", Func::from(move || is_dir))?;
         Ok(object.into_value())
     }
