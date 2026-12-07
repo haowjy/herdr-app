@@ -34,8 +34,8 @@ and notes under the agents list:
   so pass `layout()`'s tree back as usual.
 - A target or sibling the shown layout doesn't have is reported in
   `herdr-app status` (a missing sibling puts the block at the end). A
-  malformed `blocks` list is reported there too, and the mod keeps the blocks
-  it had.
+  malformed `blocks` list, or a `mod.json` Herdr can't read or parse, is
+  reported there too, and the mod keeps the blocks it had.
 - `place` is different: the first time a personal layout shows after Herdr
   sees a mod, it docks one copy into that layout file, and from then on the
   layout owns it (move or delete it and it stays that way). Use `blocks` for
