@@ -369,6 +369,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("knownAgents", json!([])),
         ("pickFolder", Value::Null),
         ("pickFiles", Value::Null),
+        ("offerFile", json!(false)),
         ("feedbackPickImages", json!([])),
         ("sendFeedback", Value::Null),
         ("nextCommand", json!("focus")),

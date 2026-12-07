@@ -30,6 +30,26 @@ test("Files previews guest files under / without constructing a UNC path", async
   expect(reads).toEqual(["/etc/hosts"]);
 });
 
+test("Files offers a clicked file to link handlers and previews it only when none takes it", async () => {
+  for (const [answer, previewed] of [[false, true], [true, false], [new Error("handler failed"), false]] as const) {
+    const reads: string[] = [], offers: unknown[] = [];
+    const Files = new Function("View", "readTextFile", "offerFile", `${source.replace(/^import .*;$/gm, "").replace("export default class", "class")}; return Files;`)(
+      class {}, async (path: string) => { reads.push(path); return "text"; },
+      async (path: string, options: unknown) => { offers.push([path, options]); if (answer instanceof Error) throw answer; return answer; },
+    );
+    const files = new Files();
+    Object.assign(files, { root: "/repo", on: "box", context: {} });
+    files.current = () => true;
+    const pending: Promise<void>[] = [];
+    const cx = { notify() {}, spawn: (f: (cx: unknown) => Promise<void>) => { pending.push(f(cx)); } };
+    files.open("docs/a.md", cx);
+    while (pending.length) await pending.shift();
+    expect(offers).toEqual([["/repo/docs/a.md", { on: "box", cwd: "/repo" }]]);
+    expect(files.file ?? null).toBe(previewed ? "docs/a.md" : null);
+    expect(reads).toEqual(previewed ? ["/repo/docs/a.md"] : []);
+  }
+});
+
 test("Files retries a remote Windows directory with PowerShell on that machine", async () => {
   const calls: { command: string; args: string[]; on: string }[] = [];
   const list = loadDirectory(async (command: string, args: string[], options: { on: string }) => {

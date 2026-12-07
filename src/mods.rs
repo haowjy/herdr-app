@@ -553,6 +553,8 @@ pub enum Request {
     /// The app icon's badge (the Dock on macOS); `None` clears it.
     SetBadge(Option<String>),
     Refresh,
+    /// `offerFile` from mod `from`: whether a link handler took the file.
+    OfferFile { from: String, path: String, on: Option<String>, cwd: Option<String>, reply: async_channel::Sender<Result<bool, String>> },
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
@@ -1497,6 +1499,21 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("themes", |_| {
             let list: Vec<Value> = crate::settings::themes().into_iter().map(|(name, colors)| json!({ "light": crate::settings::theme_is_light(&name), "name": name, "colors": colors })).collect();
             Ok(to_host(&Value::Array(list)))
+        })
+        .async_function("offerFile", {
+            let from = inst.name.clone();
+            move |a| {
+                let path = a.string(0)?.to_owned();
+                if !Path::new(&path).is_absolute() {
+                    return Err(HostError::new(format!("offerFile needs an absolute path, got {path:?}")));
+                }
+                let (reply, answer) = async_channel::bounded(1);
+                request(Request::OfferFile { from: from.clone(), path, on: opt_str(a.get(1), "on"), cwd: opt_str(a.get(1), "cwd"), reply });
+                Ok(async move {
+                    let handled = answer.recv().await.map_err(|_| HostError::new("no window to offer the file to"))?;
+                    handled.map(HostValue::Bool).map_err(HostError::new)
+                })
+            }
         })
         .function("playSound", |a| {
             crate::sound::play(a.string(0)?);

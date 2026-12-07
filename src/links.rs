@@ -372,6 +372,18 @@ pub fn active<'a>(listed: &[String], installed: impl IntoIterator<Item = (&'a St
     out
 }
 
+/// A file offered by a mod (the Files panel) as if Ctrl/Cmd-clicked: file
+/// rules match `path` exactly, with no suffix parsing. `link.path` is null when
+/// the file is remote or gone.
+pub fn offer_file(path: &str, remote: bool, active: &Handlers) -> Vec<(String, Value)> {
+    let local = (!remote && Path::new(path).exists()).then_some(path);
+    let link = json!({"kind": "file", "raw": path, "path": local});
+    active.iter()
+        .filter(|(_, rules)| rules.iter().any(|rule| rule.kind == Kind::File && rule.pattern.is_match(path)))
+        .map(|(id, _)| (id.clone(), link.clone()))
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Click {
     /// Each mod receives the link view selected by its first matching rule.
@@ -867,6 +879,28 @@ mod tests {
         assert_eq!(names(&["gamma", "missing", "plain", "gamma"]), ["gamma", "alpha", "beta"]);
         assert_eq!(names(&["!alpha", "gamma"]), ["gamma", "beta"]);
         assert_eq!(names(&["alpha", "!alpha"]), ["beta", "gamma"]);
+    }
+
+    #[test]
+    fn an_offered_file_matches_file_rules_on_its_exact_path() {
+        let dir = std::env::temp_dir().join(format!("herdr-offer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note.md");
+        std::fs::write(&file, "x").unwrap();
+        let file = file.to_str().unwrap().to_owned();
+        let handlers: Handlers = vec![
+            ("url".into(), rules(json!([{"kind": "url", "pattern": "."}]))),
+            ("md".into(), rules(json!([{"kind": "file", "pattern": "\\.md$"}]))),
+            ("lined".into(), rules(json!([{"kind": "file", "pattern": "\\.md:3$"}]))),
+        ];
+        let local = offer_file(&file, false, &handlers);
+        assert_eq!(local, [("md".to_owned(), json!({"kind": "file", "raw": file, "path": file}))]);
+        assert_eq!(offer_file(&file, true, &handlers)[0].1["path"], Value::Null);
+        assert_eq!(offer_file(&format!("{file}.gone.md"), false, &handlers)[0].1["path"], Value::Null);
+        // No `:line` parsing: the suffix stays part of the path.
+        let lined: Vec<_> = offer_file(&format!("{file}:3"), false, &handlers).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(lined, ["lined"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

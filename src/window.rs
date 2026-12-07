@@ -2406,6 +2406,7 @@ impl AppWindow {
         let space = self.model.space_of(pane).or_else(|| self.model.active_space());
         let source = json!({
             "terminal": address,
+            "mod": null,
             "machine": address.split_once('/').map(|(machine, _)| machine),
             "cwd": self.cwds.get(address),
             "pane": tab.map(|_| pane),
@@ -2417,6 +2418,29 @@ impl AppWindow {
             if handled == Ok(false) && let Some(target) = native {
                 crate::links::open(&target);
             }
+        }, window, cx);
+    }
+
+    /// `offerFile` from mod `from`: the link handlers get the file as if it
+    /// were Ctrl/Cmd-clicked in the focused pane; `reply` gets whether one took it.
+    fn offer_file(&mut self, from: String, path: String, on: Option<String>, cwd: Option<String>, reply: async_channel::Sender<Result<bool, String>>, window: &mut Window, cx: &mut Context<Self>) {
+        let handlers = crate::links::offer_file(&path, on.is_some(), &self.link_handlers.borrow());
+        if handlers.is_empty() {
+            let _ = reply.try_send(Ok(false));
+            return;
+        }
+        let pane = self.model.focused_pane();
+        let source = json!({
+            "terminal": null,
+            "mod": from,
+            "machine": on,
+            "cwd": cwd,
+            "pane": pane,
+            "tab": self.model.active_tab().map(|t| &t.id),
+            "space": self.model.active_space().map(|s| &s.id),
+        });
+        self.offer_link(handlers, source, move |handled| {
+            let _ = reply.try_send(handled);
         }, window, cx);
     }
 
@@ -4397,6 +4421,7 @@ impl AppWindow {
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
+            Request::OfferFile { from, path, on, cwd, reply } => self.offer_file(from, path, on, cwd, reply, window, cx),
             Request::Control { cmd, reply } => {
                 let _ = reply.send(self.control(cmd, window, cx));
             }
@@ -9550,7 +9575,7 @@ export default class Fixture extends View {
             let folder = home.join("mods").join(name);
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("link.js"), r#"export function handleLink({ link, source }) {
-                return "pass";
+                return source.terminal === null && source.mod === "files" && link.path === link.raw ? "handled" : "pass";
             }"#).unwrap();
             std::fs::write(folder.join("mod.json"), r#"{"place":"none","link_handlers":[{"kind":"file","pattern":"\\.md$"}]}"#).unwrap();
         }
@@ -9579,6 +9604,17 @@ export default class Fixture extends View {
             assert_eq!(active(this), ["viewer"]);
         });
 
+        // A file offered by Files goes through them; one no rule matches comes back at once.
+        let offer = |file: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+            std::fs::write(file, "x").unwrap();
+            let (reply, answer) = async_channel::bounded(1);
+            let (file, cwd) = (file.to_str().unwrap().to_owned(), home.to_str().map(str::to_owned));
+            view.update_in(cx, |this, window, cx| this.offer_file("files".into(), file, None, cwd, reply, window, cx));
+            cx.run_until_parked();
+            answer.try_recv().unwrap()
+        };
+        assert_eq!(offer(&home.join("note.md"), cx), Ok(true));
+        assert_eq!(offer(&home.join("note.txt"), cx), Ok(false));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), listed.to_string());
     }
 

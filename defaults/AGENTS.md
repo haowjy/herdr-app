@@ -210,7 +210,8 @@ a space picker) and `win98` ("Herdr 98", a desktop in the `win98` mod).
 Add a layout by writing a new file. The Files panel supports Windows folder paths with spaces,
 parentheses and apostrophes, and preserves Unicode file and folder names
 (including Chinese). Directory links expand as folders; their contents load
-only when expanded. For either panel, put `bare` in the layout block's
+only when expanded. A click on a file previews it unless a link handler takes it
+(see Terminal link handlers). For either panel, put `bare` in the layout block's
 `content.props`. For example,
 `"content": { "mod": "files", "props": { "bare": true } }` drops the
 panel's border, rounded corners and background so the layout's surface
@@ -338,7 +339,8 @@ Properties any node can have:
   an unknown mod logs a warning and falls back to `menu`. Clone a shipped
   layout before changing this field. Other menus are unchanged.
 - Root only: `"link_handlers": ["my-browser", "my-viewer"]` orders the mods
-  that handle Ctrl-clicks (Cmd-clicks on macOS) in terminals. Installed link handlers it doesn't name run after them, in name
+  that handle Ctrl-clicks (Cmd-clicks on macOS) in terminals and file clicks
+  in Files. Installed link handlers it doesn't name run after them, in name
   order; `"!my-viewer"` turns one off on this layout. Clone a shipped layout
   to change its order.
 - Root only: `"toast": "my-toast"` chooses the mod that shows notifications
@@ -1194,7 +1196,8 @@ says `"!name"`.
 
 Export `handleLink(click)` from `link.js` (it can be async). It receives
 `{link, source}` and can import the usual functions from `"herdr"`. The source
-names the clicked terminal and its machine, cwd, pane, tab and space.
+names the clicked terminal and its machine, cwd, pane, tab and space, with
+`mod` null.
 `link.raw` keeps the original text or the OSC 8 destination. `link.path` is
 null for remote, unresolved or non-UTF-8 paths. Plain paths can carry a
 `:line` or `:line:column` suffix, exposed as optional 1-based `link.line` and
@@ -1212,6 +1215,15 @@ If all pass, a local terminal uses the usual opener target. A matched file
 from a remote terminal has no opener target. A handler has 30 seconds to
 answer. A load or handler error stops the click, shows a toast and appears in
 `herdr-app status`.
+
+A click on a file in the Files panel goes to the same handlers first, through
+`offerFile(path, {on, cwd})` from `"herdr"`: file rules match the absolute
+path exactly (no `:line` suffix), `link.path` is null when the file is remote
+or gone, and the source has `terminal: null`, `mod: "files"`, the panel's
+machine and folder, and the focused pane, tab and space. The panel previews
+the file only when every handler passes or none matches. Check
+`source.terminal` before using it. A mod of your own can offer files the same
+way: `offerFile` resolves true when a handler took the file.
 
 ### Check before you finish
 
@@ -1466,6 +1478,8 @@ All of it is in `herdr.d.ts`. In short:
   `writeTextFile(path, text, expected)` (here only), and
   `watchFolder(dir)` (here only; poll a remote space's folder): resolves with the changed paths the next time anything
   under `dir` changes. In WSL, use Linux paths for guest files and watch results.
+  `offerFile(path, { on, cwd })` hands a file to the link handlers first
+  (see Terminal link handlers); open it yourself when it resolves false.
   `appHome()` stays on Windows.
   On Linux, Git-ignored directories and Git objects are skipped,
   and trees above 4096 non-ignored directories reject the watch; use a timer fallback.

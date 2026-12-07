@@ -196,7 +196,7 @@ those files or the generated guide. The app rewrites them on start.
 - Mods live in `mods/<name>/` with `main.js` for a view or `link.js` for
   Ctrl/Cmd-clicked terminal links. They are trusted JavaScript with command
   and network access. `mod.json` declares link rules; installed handlers run
-  on every layout. A layout's
+  on every layout, for terminal links and Files clicks (`offerFile`). A layout's
   root `link_handlers` array orders them, and `"!name"` turns one off. An optional
   `palette` list in `mod.json` adds named actions to the command palette.
   `"focusable": true` in `mod.json` lets `pane.go` move onto a copy; it receives

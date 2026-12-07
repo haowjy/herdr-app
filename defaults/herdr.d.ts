@@ -48,6 +48,14 @@ export function pickFolder(options?: { prompt?: string }): Promise<string | null
  *  (default false). */
 export function pickFiles(options?: { prompt?: string; multiple?: boolean }): Promise<string[] | null>;
 
+/** Offers a file to the layout's link handlers as if its path were Ctrl/Cmd-clicked in a
+ *  terminal. `path` is absolute on machine `on` (null or omitted: this one); file rules match
+ *  it exactly, with no `:line` parsing. Handlers get `source.terminal` null, `source.mod` this
+ *  mod's name, `machine` and `cwd` from the options, and the focused pane, tab and space.
+ *  Resolves true when a handler took it, false when the caller should open it itself.
+ *  Rejects when a handler fails (Herdr shows the error as for terminal links). */
+export function offerFile(path: string, options?: { on?: string | null; cwd?: string | null }): Promise<boolean>;
+
 /** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or an MP3
  *  file (absolute, or relative to ~/.config/herdr-app). */
 export function playSound(sound: string): null;
