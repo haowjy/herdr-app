@@ -125,6 +125,7 @@ test("opening an agent from the + menu leaves the tab label free to follow the s
   const Menu = new Function(...Object.keys(globals), menuSource.replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "return class NewMenu"))(...Object.values(globals));
   const menu = new Menu();
   menu.agents = [{ ...claude.program, run: ["claude"], installed: true }];
+  menu.added = [];
   const root: Element = menu.render();
   (root.findById("claude")!.calls.on_click[0] as () => void)();
   (root.calls.on_key_down[0] as Handler)({ key: "1", modifiers: {} });

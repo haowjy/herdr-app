@@ -1135,6 +1135,38 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   ("Recent" is reserved). `words` is an optional string of search terms.
   Malformed entries and duplicate command and argument pairs are skipped.
 
+- `"menus"` in `mod.json` adds rows to the shipped menus each time one opens,
+  after Herdr's own rows and below a line. `menu` is `"new"` (the tab bar's +
+  menu), or `"pane"`, `"tab"` or `"space"` (the right-click menus of the shipped
+  `menu` mod). `icon` is an optional SVG path such as `"mods/<name>/icon.svg"`.
+  A row with a `command` runs it, checked like a palette entry. A row
+  without one opens this mod as an overlay, sized by its `mod.json` `"overlay"`
+  (a dialog unless that says otherwise), with `props()` = `{menu, target,
+  overlay}`. `target` is what was right-clicked, as the shipped menu gets it
+  (`{pane, terminal}`, `{id, space}` for a tab, `{id}` for a space), or
+  `{space, folder}` for the + menu (the active space and the focused pane's
+  folder). For example:
+
+  ```json
+  {
+    "place": "none",
+    "overlay": { "kind": "dialog", "width": 460, "height": 280 },
+    "menus": [
+      { "menu": "new", "title": "New checkout…", "icon": "mods/my-checkout/icon.svg" },
+      { "menu": "space", "title": "New checkout…" },
+      { "menu": "tab", "title": "Open the palette", "command": "app.palette" }
+    ]
+  }
+  ```
+
+  Malformed rows are skipped without a warning: an unknown `menu`, a missing
+  `title`, a command that isn't an app command with its required arguments or
+  this mod's own `<mod>.<command>`, `mod.open` of a mod that isn't there, or a
+  row without a command in a mod without `main.js`. If a row doesn't show,
+  check it against these. A mod can't remove or reorder Herdr's rows. The
+  default sidebar's space menu is its own (`sheet-side`), so `"space"` rows show
+  in the `spaces` panel's menu only.
+
 - The first time Herdr sees a folder, it docks one copy per `mod.json` into
   the shown layout (`"none"`: only where a layout or another mod puts it).
   After that, the layouts decide. Saving any file reloads every copy in place

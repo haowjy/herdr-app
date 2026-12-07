@@ -1,1 +1,1 @@
-{ "place": "none" }
+{ "place": "none", "overlay": { "height": 0.85 } }
