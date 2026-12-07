@@ -2414,39 +2414,48 @@ impl AppWindow {
             "space": space.map(|s| &s.id),
         });
         let native = click.native.clone();
-        self.offer_link(click.handlers.clone(), source, move |handled| {
-            if handled == Ok(false) && let Some(target) = native {
+        self.offer_link(click.handlers.clone(), source, move |taken| {
+            if !taken && let Some(target) = native {
                 crate::links::open(&target);
             }
         }, window, cx);
     }
 
     /// `offerFile` from mod `from`: the link handlers get the file as if it
-    /// were Ctrl/Cmd-clicked in the focused pane; `reply` gets whether one took it.
+    /// were Ctrl/Cmd-clicked in the focused pane; `reply` gets whether it was
+    /// taken (or a handler failed), or why the offer itself was wrong.
     fn offer_file(&mut self, from: String, path: String, on: Option<String>, cwd: Option<String>, reply: async_channel::Sender<Result<bool, String>>, window: &mut Window, cx: &mut Context<Self>) {
-        let handlers = crate::links::offer_file(&path, on.is_some(), &self.link_handlers.borrow());
-        if handlers.is_empty() {
-            let _ = reply.try_send(Ok(false));
-            return;
-        }
-        let pane = self.model.focused_pane();
-        let source = json!({
-            "terminal": null,
-            "mod": from,
-            "machine": on,
-            "cwd": cwd,
-            "pane": pane,
-            "tab": self.model.active_tab().map(|t| &t.id),
-            "space": self.model.active_space().map(|s| &s.id),
-        });
-        self.offer_link(handlers, source, move |handled| {
-            let _ = reply.try_send(handled);
-        }, window, cx);
+        let remote = on.is_some();
+        cx.spawn_in(window, async move |this, cx| {
+            let resolved = cx.background_executor().spawn(async move { crate::links::resolve_offered(&path, remote) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let resolved = match resolved {
+                    Ok(resolved) => resolved,
+                    Err(error) => { let _ = reply.try_send(Err(error)); return; }
+                };
+                let handlers = resolved.click(&this.link_handlers.borrow()).map(|click| click.handlers).unwrap_or_default();
+                if handlers.is_empty() {
+                    let _ = reply.try_send(Ok(false));
+                    return;
+                }
+                let source = json!({
+                    "terminal": null,
+                    "mod": from,
+                    "machine": on,
+                    "cwd": cwd,
+                    "pane": this.model.focused_pane(),
+                    "tab": this.model.active_tab().map(|t| &t.id),
+                    "space": this.model.active_space().map(|s| &s.id),
+                });
+                this.offer_link(handlers, source, move |taken| { let _ = reply.try_send(Ok(taken)); }, window, cx);
+            });
+        }).detach();
     }
 
     /// Offers a link to its handlers in order; `done` gets whether one took it.
-    /// A failing handler stops the offer, shows a toast and stays in `herdr-app status`.
-    fn offer_link(&mut self, handlers: Vec<(String, Value)>, source: Value, done: impl FnOnce(Result<bool, String>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    /// A failing handler counts as taken: it stops the offer, shows a toast and
+    /// stays in `herdr-app status`.
+    fn offer_link(&mut self, handlers: Vec<(String, Value)>, source: Value, done: impl FnOnce(bool) + 'static, window: &mut Window, cx: &mut Context<Self>) {
         let handlers: Vec<_> = handlers.into_iter().map(|(id, link)| {
             let dir = self.folders.get(&id).map(|f| f.dir.clone());
             (id, (dir, link))
@@ -2471,12 +2480,12 @@ impl AppWindow {
                     task.detach();
                 }
                 match result {
-                    Ok(handled) => done(Ok(handled)),
+                    Ok(handled) => done(handled),
                     Err((name, error)) => {
                         tracing::warn!(mod_name = %name, "link.js: {error}");
                         this.error_notice(&format!("Link handler {name} failed"), &error, window, cx);
-                        this.link_errors.insert(name.clone(), error.clone());
-                        done(Err(format!("Link handler {name} failed: {error}")));
+                        this.link_errors.insert(name, error);
+                        done(true);
                     }
                 }
             });
@@ -9575,6 +9584,7 @@ export default class Fixture extends View {
             let folder = home.join("mods").join(name);
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("link.js"), r#"export function handleLink({ link, source }) {
+                if (link.raw.endsWith("odd.md")) return "nope";
                 return source.terminal === null && source.mod === "files" && link.path === link.raw ? "handled" : "pass";
             }"#).unwrap();
             std::fs::write(folder.join("mod.json"), r#"{"place":"none","link_handlers":[{"kind":"file","pattern":"\\.md$"}]}"#).unwrap();
@@ -9606,7 +9616,7 @@ export default class Fixture extends View {
 
         // A file offered by Files goes through them; one no rule matches comes back at once.
         let offer = |file: &std::path::Path, cx: &mut gpui::VisualTestContext| {
-            std::fs::write(file, "x").unwrap();
+            if file.is_absolute() { std::fs::write(file, "x").unwrap(); }
             let (reply, answer) = async_channel::bounded(1);
             let (file, cwd) = (file.to_str().unwrap().to_owned(), home.to_str().map(str::to_owned));
             view.update_in(cx, |this, window, cx| this.offer_file("files".into(), file, None, cwd, reply, window, cx));
@@ -9615,6 +9625,12 @@ export default class Fixture extends View {
         };
         assert_eq!(offer(&home.join("note.md"), cx), Ok(true));
         assert_eq!(offer(&home.join("note.txt"), cx), Ok(false));
+        assert!(offer(std::path::Path::new("note.md"), cx).unwrap_err().contains("absolute path"));
+        // An answer other than "handled" or "pass" fails the handler, which ends the offer.
+        assert_eq!(offer(&home.join("odd.md"), cx), Ok(true));
+        view.update(cx, |this, _| {
+            assert!(this.link_errors["viewer"].contains(r#"handleLink returned "nope"; expected "handled" or "pass""#), "{:?}", this.link_errors);
+        });
         assert_eq!(std::fs::read_to_string(&path).unwrap(), listed.to_string());
     }
 

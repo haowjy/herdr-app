@@ -1217,13 +1217,14 @@ answer. A load or handler error stops the click, shows a toast and appears in
 `herdr-app status`.
 
 A click on a file in the Files panel goes to the same handlers first, through
-`offerFile(path, {on, cwd})` from `"herdr"`: file rules match the absolute
-path exactly (no `:line` suffix), `link.path` is null when the file is remote
-or gone, and the source has `terminal: null`, `mod: "files"`, the panel's
+`offerFile(path, {on, cwd})` from `"herdr"`: Herdr resolves the absolute path
+as it would a clicked terminal path on that machine (a WSL guest path stays a
+Linux path), and the source has `terminal: null`, `mod: "files"`, the panel's
 machine and folder, and the focused pane, tab and space. The panel previews
 the file only when every handler passes or none matches. Check
 `source.terminal` before using it. A mod of your own can offer files the same
-way: `offerFile` resolves true when a handler took the file.
+way: `offerFile` resolves true when a handler took the file or failed (Herdr
+has shown the error), and rejects only when the path isn't absolute.
 
 ### Check before you finish
 

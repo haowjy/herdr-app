@@ -1504,9 +1504,6 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let from = inst.name.clone();
             move |a| {
                 let path = a.string(0)?.to_owned();
-                if !Path::new(&path).is_absolute() {
-                    return Err(HostError::new(format!("offerFile needs an absolute path, got {path:?}")));
-                }
                 let (reply, answer) = async_channel::bounded(1);
                 request(Request::OfferFile { from: from.clone(), path, on: opt_str(a.get(1), "on"), cwd: opt_str(a.get(1), "cwd"), reply });
                 Ok(async move {

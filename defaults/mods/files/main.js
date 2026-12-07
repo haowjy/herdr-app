@@ -233,30 +233,33 @@ export default class Files extends View {
 
   // Link handlers get the file first, as if it were Ctrl/Cmd-clicked in a terminal.
   open(path, cx) {
-    const context = this.context;
+    const shown = this.shown;
     cx.spawn(async cx => {
-      // A failing handler has shown its toast; the click stops there, as in terminals.
-      const taken = await offerFile(under(this.root, path), { on: this.on, cwd: this.root }).catch(() => true);
-      if (!taken && this.current(context)) this.show(path, cx);
+      // offerFile also resolves true when a handler failed: Herdr showed it, and the click stops there.
+      const taken = await offerFile(under(this.root, path), { on: this.on, cwd: this.root })
+        .catch(e => { console.error(`offerFile: ${e}`); return false; });
+      if (!taken && this.shown === shown) this.show(path, cx);
       cx.notify();
     });
   }
 
+  // `shown` counts every change of preview, so a late click or read never overwrites a newer one.
   show(path, cx) {
     this.code?.release(); this.code = null; this.file = path; this.fileError = null;
+    const shown = this.shown = (this.shown ?? 0) + 1;
     if (!path || !cx) return;
-    const context = this.context, root = this.root, on = this.on;
+    const root = this.root, on = this.on;
     cx.spawn(async cx => {
       try {
         const text = await readTextFile(under(root, path), { on });
-        if (this.file !== path || !this.current(context)) return;
+        if (this.shown !== shown) return;
         if (text === null) { this.fileError = "This file is no longer available"; return; }
         if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
         const t = theme(), ext = path.includes(".") ? path.split(".").pop() : "txt";
         this.code = EditorState.new({ language: LANG[ext] ?? ext, readonly: true,
           value: text.length > 400000 ? text.slice(0, 400000) + "\n… (file truncated)" : text,
           syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
-      } catch { if (this.file === path && this.current(context)) this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
+      } catch { if (this.shown === shown) this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
       finally { cx.notify(); }
     });
   }

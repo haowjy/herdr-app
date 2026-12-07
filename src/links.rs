@@ -359,7 +359,8 @@ pub type Handlers = Vec<(String, std::rc::Rc<[Rule]>)>;
 /// The handlers a layout runs: the ones its `link_handlers` names, in that
 /// order, then every other installed one in name order. `"!name"` turns one off.
 pub fn active<'a>(listed: &[String], installed: impl IntoIterator<Item = (&'a String, &'a std::rc::Rc<[Rule]>)>) -> Handlers {
-    let installed: Vec<_> = installed.into_iter().filter(|(_, rules)| !rules.is_empty()).collect();
+    let mut installed: Vec<_> = installed.into_iter().filter(|(_, rules)| !rules.is_empty()).collect();
+    installed.sort_by_key(|(id, _)| *id);
     let off = |id: &str| listed.iter().any(|l| l.strip_prefix('!') == Some(id));
     let named = listed.iter().filter_map(|l| installed.iter().find(|(id, _)| *id == l));
     let rest = installed.iter().filter(|(id, _)| !listed.contains(id));
@@ -372,16 +373,19 @@ pub fn active<'a>(listed: &[String], installed: impl IntoIterator<Item = (&'a St
     out
 }
 
-/// A file offered by a mod (the Files panel) as if Ctrl/Cmd-clicked: file
-/// rules match `path` exactly, with no suffix parsing. `link.path` is null when
-/// the file is remote or gone.
-pub fn offer_file(path: &str, remote: bool, active: &Handlers) -> Vec<(String, Value)> {
-    let local = (!remote && Path::new(path).exists()).then_some(path);
-    let link = json!({"kind": "file", "raw": path, "path": local});
-    active.iter()
-        .filter(|(_, rules)| rules.iter().any(|rule| rule.kind == Kind::File && rule.pattern.is_match(path)))
-        .map(|(id, _)| (id.clone(), link.clone()))
-        .collect()
+/// A file a mod offers (the Files panel), resolved as if its path were
+/// clicked in a terminal on the same machine. The path must be absolute where
+/// it lives: here, in the WSL guest, or on a remote machine of either OS.
+/// WSL checks spawn processes: call this off the UI thread.
+pub fn resolve_offered(path: &str, remote: bool) -> Result<Resolved, String> {
+    let guest = !remote && crate::wsl::active().is_some();
+    let b = path.as_bytes();
+    let windows = path.starts_with(r"\\") || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'));
+    let absolute = Path::new(path).is_absolute() || ((guest || remote) && path.starts_with('/')) || (remote && windows);
+    if !absolute {
+        return Err(format!("offerFile needs an absolute path, got {path:?}"));
+    }
+    Ok(resolve(path, None, remote))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -870,7 +874,7 @@ mod tests {
     fn a_layout_orders_the_handlers_it_names_and_runs_the_rest_after_them() {
         let png = rules(json!([{"kind": "file", "pattern": "\\.png$"}]));
         let installed: Vec<(String, std::rc::Rc<[Rule]>)> =
-            ["alpha", "beta", "gamma", "plain"].map(|id| (id.to_owned(), if id == "plain" { rules(json!([])) } else { png.clone() })).into();
+            ["gamma", "plain", "alpha", "beta"].map(|id| (id.to_owned(), if id == "plain" { rules(json!([])) } else { png.clone() })).into();
         let names = |listed: &[&str]| -> Vec<String> {
             let listed: Vec<String> = listed.iter().map(|l| (*l).to_owned()).collect();
             active(&listed, installed.iter().map(|(id, r)| (id, r))).into_iter().map(|(id, _)| id).collect()
@@ -882,7 +886,7 @@ mod tests {
     }
 
     #[test]
-    fn an_offered_file_matches_file_rules_on_its_exact_path() {
+    fn an_offered_file_resolves_like_a_clicked_path_once_absolute_where_it_lives() {
         let dir = std::env::temp_dir().join(format!("herdr-offer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("note.md");
@@ -891,15 +895,17 @@ mod tests {
         let handlers: Handlers = vec![
             ("url".into(), rules(json!([{"kind": "url", "pattern": "."}]))),
             ("md".into(), rules(json!([{"kind": "file", "pattern": "\\.md$"}]))),
-            ("lined".into(), rules(json!([{"kind": "file", "pattern": "\\.md:3$"}]))),
         ];
-        let local = offer_file(&file, false, &handlers);
-        assert_eq!(local, [("md".to_owned(), json!({"kind": "file", "raw": file, "path": file}))]);
-        assert_eq!(offer_file(&file, true, &handlers)[0].1["path"], Value::Null);
-        assert_eq!(offer_file(&format!("{file}.gone.md"), false, &handlers)[0].1["path"], Value::Null);
-        // No `:line` parsing: the suffix stays part of the path.
-        let lined: Vec<_> = offer_file(&format!("{file}:3"), false, &handlers).into_iter().map(|(id, _)| id).collect();
-        assert_eq!(lined, ["lined"]);
+        let offer = |path: &str, remote: bool| resolve_offered(path, remote).map(|r| r.click(&handlers).map(|c| c.handlers).unwrap_or_default());
+        assert_eq!(offer(&file, false).unwrap(), [("md".to_owned(), json!({"kind": "file", "raw": file, "path": file}))]);
+        assert_eq!(offer(&file, true).unwrap()[0].1["path"], Value::Null);
+        assert_eq!(offer(&format!("{file}.gone.md"), false).unwrap()[0].1["path"], Value::Null);
+        assert!(offer(&format!("{file}.txt"), false).unwrap().is_empty());
+        // Another machine's absolute paths, whatever this one's OS.
+        assert_eq!(offer("C:/Users/me/note.md", true).unwrap()[0].0, "md");
+        assert_eq!(offer("/home/me/note.md", true).unwrap()[0].0, "md");
+        assert!(offer("note.md", false).is_err());
+        assert!(offer("docs/note.md", true).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
