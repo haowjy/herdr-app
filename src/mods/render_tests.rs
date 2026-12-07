@@ -291,6 +291,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
 }
 
 include!("fork_render_tests.rs");
+include!("layout_blocks_render_tests.rs");
 
 #[gpui::test]
 fn mod_copies_share_code_without_sharing_props_state_or_lifetime(cx: &mut TestAppContext) {

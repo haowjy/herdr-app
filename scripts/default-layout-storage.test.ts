@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import * as panels from "../defaults/mods/sheet-tabs/panels.js";
 
 async function load(mod: string, file: string, name: string, bindings = {}) {
   const url = new URL("../defaults/mods/" + mod + "/" + file, import.meta.url);
@@ -15,7 +16,7 @@ async function harness() {
   const after = new Map<number, ((context: unknown) => void)[]>();
   const delay = Promise.withResolvers<void>();
   const globals = {
-    View: class {}, checking: () => false, ScrollHandle: { new: () => ({}) },
+    ...panels, View: class {}, checking: () => false, ScrollHandle: { new: () => ({}) },
     localStorage: {
       getItem: (key: string) => data.get(key),
       setItem: (key: string, value: string) => data.set(key, value),
@@ -74,8 +75,8 @@ test("closing a panel that is unavailable in this layout preserves its saved cho
   const h = await harness();
   h.data.set("panels", '{"s2":"prs"}');
   const tabs = h.tabs();
-  tabs.syncPanel({ id: "s1" }, { hidden: false }, { active: "files" }, ["files"], h.cx);
-  tabs.syncPanel({ id: "s2" }, { hidden: false }, { active: "files" }, ["files"], h.cx);
+  tabs.syncPanel({ id: "s1" }, { hidden: false }, { active: "files", children: [{ id: "files" }] }, ["files"], h.cx);
+  tabs.syncPanel({ id: "s2" }, { hidden: false }, { active: "files", children: [{ id: "files" }] }, ["files"], h.cx);
   expect(h.actions).toEqual([["layout.hide", { id: "panel" }]]);
   tabs.syncPanel({ id: "s2" }, { hidden: true }, {}, ["files"], h.cx);
   expect(JSON.parse(h.data.get("panels")!)).toEqual({ s1: "files", s2: "prs" });

@@ -1,7 +1,7 @@
 //! Mods: folders of JavaScript under ~/.config/herdr-app/mods that agents write and
 //! Herdr runs live (gpui-shell), plus the `herdr` module they import.
 
-use crate::{layout::Node, links};
+use crate::{layout::{ModBlock, Node}, links};
 use gpui::App;
 use herdr_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant};
 use serde::Deserialize;
@@ -491,6 +491,8 @@ pub struct Found {
     pub hint: Hint,
     pub has_view: bool,
     pub link_rules: Rc<[links::Rule]>,
+    /// What its `blocks` add to layouts.
+    pub blocks: Rc<[ModBlock]>,
     pub stamp: SystemTime,
     pub manifest_error: Option<String>,
 }
@@ -521,14 +523,15 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
             let hint = source.as_ref().ok().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
             let previous_rules = previous.get(&id).filter(|old| old.dir == dir).map(|old| &old.link_rules);
             let link_manifest = (has_link && !has_view) || previous_rules.is_some_and(|rules| !rules.is_empty());
-            let (link_rules, manifest_error) = match parse_link_rules(&source, link_manifest) {
+            let (link_rules, mut manifest_error) = match parse_link_rules(&source, link_manifest) {
                 Ok(rules) => {
                     let error = (!rules.is_empty() && !has_link).then(|| "mod.json declares link_handlers but link.js is missing".to_owned());
                     (rules.into(), error)
                 }
                 Err(error) => (previous_rules.cloned().unwrap_or_default(), Some(error)),
             };
-            if !has_view && !has_link && link_rules.is_empty() && manifest_error.is_none() {
+            let blocks = ModBlock::from_manifest(&id, &source, previous.get(&id).filter(|old| old.dir == dir).map(|old| &old.blocks), &mut manifest_error);
+            if !has_view && !has_link && link_rules.is_empty() && blocks.is_empty() && manifest_error.is_none() {
                 return None;
             }
             let stamp = std::fs::read_dir(&dir)
@@ -538,7 +541,7 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
                 .filter_map(|f| f.metadata().ok()?.modified().ok())
                 .max()
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            Some((id, Found { dir, hint, has_view, link_rules, stamp, manifest_error }))
+            Some((id, Found { dir, hint, has_view, link_rules, blocks, stamp, manifest_error }))
         })
         .collect()
 }

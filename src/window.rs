@@ -7,6 +7,7 @@
 use crate::hc::Core;
 mod corners;
 mod floats;
+mod layout_blocks;
 mod movable;
 mod pane_drag;
 mod pane_size;
@@ -485,6 +486,8 @@ pub struct AppWindow {
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
     link_errors: BTreeMap<String, String>,
+    /// Why mods' blocks aren't where they asked to be in the shown layout.
+    block_problems: Vec<String>,
     link_tasks: HashMap<String, Task<()>>,
     /// View placements already offered to a layout.
     seen: BTreeSet<String>,
@@ -621,6 +624,7 @@ impl AppWindow {
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
             link_errors: BTreeMap::new(),
+            block_problems: Vec::new(),
             link_tasks: HashMap::new(),
             seen,
             bounds: Default::default(),
@@ -1212,6 +1216,7 @@ impl AppWindow {
         } else {
             fill_ids(&mut chrome, &mut self.model);
         }
+        let mut chrome = self.with_blocks(&chrome);
         self.file_chrome = chrome.clone();
         let mut state = read_state(name);
         if self.layout_file_ok {
@@ -1300,6 +1305,7 @@ impl AppWindow {
                 let was_broken = !self.layout_file_ok;
                 self.layout_file_ok = true;
                 self.keep_ids(&mut n);
+                let n = self.with_blocks(&n);
                 // What the file now sets on purpose wins over a click on it.
                 // Coming back from a broken file, the clicks are the saved ones
                 // (what showed meanwhile was only the shipped stand-in).
@@ -1371,10 +1377,10 @@ impl AppWindow {
             if !self.written_layout.is_empty() && on_disk != self.written_layout {
                 tracing::info!("layouts/{}.json changed meanwhile: not overwritten", self.layout_name);
             } else {
-                let layout = layout_sync::text_of(&edited);
+                let layout = layout_sync::text_of(&edited.without_blocks());
                 if write_atomic(&path, &layout) {
                     self.written_layout = layout;
-                    self.file_chrome = edited;
+                    self.file_chrome = self.with_blocks(&edited);
                 }
             }
         }
@@ -1404,7 +1410,7 @@ impl AppWindow {
     fn write_state(&mut self, state: &layout_sync::State) {
         let mut state = state.clone();
         if !state.is_empty() {
-            state.file = serde_json::to_value(&self.file_chrome).ok();
+            state.file = serde_json::to_value(self.file_chrome.without_blocks()).ok();
         }
         let text = state_text(&state);
         if text == self.written_state {
@@ -3770,6 +3776,7 @@ impl AppWindow {
             // A deliberate edit: the file becomes this tree, clicks start over.
             "layout.set" => match serde_json::from_value::<Node>(a.get("layout").cloned().unwrap_or_default()) {
                 Ok(mut n) => {
+                    n = n.without_blocks(); // what a mod read from layout() has them
                     fill_ids(&mut n, &mut self.model);
                     let text = layout_sync::text_of(&n);
                     if !write_atomic(&layout_path(&self.layout_name), &text) {
@@ -3779,6 +3786,7 @@ impl AppWindow {
                     self.layout_file_ok = true;
                     self.reset_divider_interaction();
                     self.report_skipped_layout_options(&n);
+                    let n = self.with_blocks(&n);
                     self.file_chrome = n.clone();
                     *self.chrome_mut() = n;
                     self.picked_theme = None;
@@ -4391,6 +4399,7 @@ impl AppWindow {
                 .chain(self.copies.values().filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))))
                 .chain(self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.manifest_error.as_ref()?))))
                 .chain(self.link_errors.iter().map(|(id, err)| format!("mod {id}: link.js: {err}")))
+                .chain(self.block_problems.iter().map(|p| format!("layout {}: {p}", self.layout_name)))
                 .chain(self.documents.iter().filter_map(|(m, s)| s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))))
                 .collect();
             return json!({
@@ -4672,10 +4681,12 @@ impl AppWindow {
         self.mod_stamps.borrow_mut().retain(|name, _| found.contains_key(name));
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
         let view_changed = edited.iter().any(|name| self.folders[name].has_view != found[name].has_view);
+        let blocks_changed = self.blocks_differ(&found);
         self.folders = found;
         if added || removed || view_changed {
             self.option_projection_dirty = true;
         }
+        if blocks_changed { self.reapply_blocks(); }
 
         // Copies that failed get another try when their folder changes; loaded ones hot-reload.
         let retry: Vec<String> = self.copies.iter().filter(|(_, c)| c.root.is_none() && (edited.contains(&c.inst.name) || added)).map(|(s, _)| s.clone()).collect();
@@ -4706,7 +4717,7 @@ impl AppWindow {
         if self.seen.len() != seen_before {
             write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
         }
-        if !retry.is_empty() || added || removed || view_changed || layout_changed {
+        if !retry.is_empty() || added || removed || view_changed || blocks_changed || layout_changed {
             self.sync(window, cx);
         } else {
             self.refresh_link_handlers();
@@ -9495,6 +9506,7 @@ export default class Fixture extends View {
     }
 
     include!("window/fork_tests.rs");
+    include!("window/layout_blocks_tests.rs");
 
     #[test]
     #[ignore = "fork: link handlers run on every layout"]
