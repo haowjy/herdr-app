@@ -62,10 +62,30 @@ struct Entry {
 
 impl ModBlock {
     /// Mod `name`'s blocks from its mod.json text (none without a `blocks`
-    /// key). A broken list is added to `error` and keeps the `previous` blocks.
+    /// key). A broken list is added to `error` and keeps the `previous` blocks;
+    /// so does a mod.json that can't be read or parsed while the mod has blocks.
     pub fn from_manifest(name: &str, source: &std::io::Result<String>, previous: Option<&Rc<[ModBlock]>>, error: &mut Option<String>) -> Rc<[ModBlock]> {
-        let manifest = source.as_ref().ok().and_then(|s| serde_json::from_str::<Value>(s).ok());
-        let Some(blocks) = manifest.as_ref().and_then(|m| m.get("blocks")) else { return Rc::from([]) };
+        let previous = previous.filter(|p| !p.is_empty());
+        // The same unreadable mod.json may already be reported for link_handlers.
+        let unreadable = |e: String, error: &mut Option<String>| match previous {
+            Some(p) => {
+                error.get_or_insert(e);
+                p.clone()
+            }
+            None => Rc::from([]),
+        };
+        let manifest: Value = match source {
+            Ok(s) => match serde_json::from_str(s) {
+                Ok(m) => m,
+                Err(e) => return unreadable(format!("mod.json: {e}"), error),
+            },
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return unreadable(format!("mod.json: {e}"), error),
+            Err(_) => return Rc::from([]),
+        };
+        if !manifest.is_object() {
+            return unreadable("mod.json: expected a top-level object".into(), error);
+        }
+        let Some(blocks) = manifest.get("blocks") else { return Rc::from([]) };
         Self::read(name, blocks).map(Into::into).unwrap_or_else(|e| {
             let e = format!("mod.json blocks: {e}");
             *error = Some(error.take().map_or(e.clone(), |other| format!("{other}; {e}")));
@@ -307,6 +327,22 @@ mod tests {
         assert!(Rc::ptr_eq(&kept, &had));
         assert!(error.unwrap().starts_with("link; mod.json blocks: "));
         assert!(ModBlock::from_manifest("m", &Ok("{}".into()), Some(&had), &mut None).is_empty());
+    }
+
+    #[test]
+    fn an_unparsable_manifest_keeps_the_blocks_and_reports_once() {
+        let good = Ok(json!({ "blocks": [{ "in": "x", "block": { "id": "a", "type": "block", "content": { "mod": "m" } } }] }).to_string());
+        let had = ModBlock::from_manifest("m", &good, None, &mut None);
+        let half_written = Ok(r#"{ "blocks": [ "#.to_owned());
+        let mut error = None;
+        assert!(Rc::ptr_eq(&ModBlock::from_manifest("m", &half_written, Some(&had), &mut error), &had));
+        assert!(error.unwrap().starts_with("mod.json: "));
+        let mut error = Some("mod.json: from link_handlers".to_owned());
+        ModBlock::from_manifest("m", &Ok("[]".into()), Some(&had), &mut error);
+        assert_eq!(error.as_deref(), Some("mod.json: from link_handlers"));
+        let mut error = None;
+        assert!(ModBlock::from_manifest("m", &half_written, None, &mut error).is_empty());
+        assert_eq!(error, None);
     }
 
     #[test]

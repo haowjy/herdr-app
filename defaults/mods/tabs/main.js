@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings } from "herdr";
-import { openChild, shownPanel, addedPanels } from "./panels.js";
+import { openChild, shownPanel, addedTab, addedPanels } from "./panels.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -70,10 +70,11 @@ export default class Tabs extends View {
       this.space = space.id; this.pending = null;
       if (!(first && !(space.id in this.panels))) {
         const stored = this.panels[space.id] ?? null, want = enabled.includes(stored) ? stored : null;
-        if (want !== openChild(panel, body)) {
+        const tab = want ? null : addedTab(body);
+        if (want !== openChild(panel, body) || tab) {
           this.pending = { want, until: Date.now() + 1000 };
           if (want) { run("layout.select", { stack: "panel-body", child: want }); run("layout.show", { id: "panel" }); }
-          else run("layout.hide", { id: "panel" });
+          else { if (tab) run("layout.select", { stack: "panel-body", child: tab }); run("layout.hide", { id: "panel" }); }
           return;
         }
       }

@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
-import { openChild, shownPanel, addedPanels } from "./panels.js";
+import { openChild, shownPanel, addedTab, addedPanels } from "./panels.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -133,7 +133,9 @@ export default class Tabs extends View {
       this.space = space.id;
       this.pending = null;
       const want = enabled.includes(stored) ? stored : null;
-      if (switching && want !== openChild(panel, body)) {
+      const tab = want ? null : addedTab(body);
+      if (switching && (want !== openChild(panel, body) || tab)) {
+        if (tab) run("layout.select", { stack: "panel-body", child: tab });
         this.showPanel(want, cx);
         return;
       }
