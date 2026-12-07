@@ -1,5 +1,6 @@
 //! This fork's window hooks: link handlers for files a mod offers
-//! (`offerFile`) and the handler run that terminal links share. They live
+//! (`offerFile`), the handler run that terminal links share, and
+//! `callHandler` (paste and menu-row handlers). They live
 //! here, not in window.rs, so the fork's diff there stays call sites.
 
 use super::*;
@@ -57,7 +58,7 @@ impl AppWindow {
                 });
                 async move {
                     let call = call.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
-                    call.await.map_err(|e| format!("{e:#}"))
+                    call.await.map(|answer| answer.handled()).map_err(|e| format!("{e:#}"))
                 }
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -76,5 +77,29 @@ impl AppWindow {
             });
         });
         self.link_tasks.insert(id, task);
+    }
+
+    /// `callHandler`: runs mod `to`'s `handler` with `payload`. A failure shows
+    /// a toast like a failed link handler and answers handled: it stops there.
+    pub(super) fn call_mod_handler(&mut self, handler: mods::Handler, to: String, payload: Value, reply: async_channel::Sender<mods::Answer>, window: &mut Window, cx: &mut Context<Self>) {
+        let call = match self.folders.get(&to) {
+            Some(found) => Ok(mods::call_handler(handler, &to, &found.dir.clone(), &payload, window, cx)),
+            None => Err(anyhow::anyhow!("no mod folder {to:?}")),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = match call {
+                Ok(call) => call.await,
+                Err(error) => Err(error),
+            };
+            let answer = answer.unwrap_or_else(|error| {
+                let error = format!("{error:#}");
+                tracing::warn!(mod_name = %to, "{}: {error}", handler.module);
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.error_notice(&format!("{} in {to} failed", handler.export), &error, window, cx);
+                });
+                mods::Answer::Handled(None)
+            });
+            let _ = reply.try_send(answer);
+        }).detach();
     }
 }

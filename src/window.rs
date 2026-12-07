@@ -4368,6 +4368,7 @@ impl AppWindow {
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
             Request::OfferFile { from, path, on, cwd, reply } => self.offer_file(from, path, on, cwd, reply, window, cx),
+            Request::CallHandler { handler, to, payload, reply } => self.call_mod_handler(handler, to, payload, reply, window, cx),
             Request::Control { cmd, reply } => {
                 let _ = reply.send(self.control(cmd, window, cx));
             }
@@ -9469,7 +9470,7 @@ export default class Fixture extends View {
             });
             let completed = completed.clone();
             cx.spawn(move |_| async move {
-                assert!(call.await.unwrap());
+                assert!(call.await.unwrap().handled());
                 completed.borrow_mut().push(key);
             }).detach();
             cx.run_until_parked();

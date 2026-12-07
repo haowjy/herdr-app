@@ -558,6 +558,8 @@ pub enum Request {
     Refresh,
     /// `offerFile` from mod `from`: whether a link handler took the file.
     OfferFile { from: String, path: String, on: Option<String>, cwd: Option<String>, reply: async_channel::Sender<Result<bool, String>> },
+    /// `callHandler`: mod `to`'s `handler` with `payload`.
+    CallHandler { handler: Handler, to: String, payload: Value, reply: async_channel::Sender<Answer> },
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
@@ -1734,8 +1736,8 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
     let _ = std::fs::create_dir_all(path.parent().unwrap());
     let policy = herdr_shell::policy::Policy::new()
         .with_application(inst.key())
-        // The shipped palette and + menu read manifests even when the app home is outside the login home.
-        .with_capabilities(capabilities_at(home(), app_dir(), matches!(inst.name.as_str(), "frame-palette" | "new-menu")))
+        // The shipped palette, + menu and Files read manifests even when the app home is outside the login home.
+        .with_capabilities(capabilities_at(home(), app_dir(), matches!(inst.name.as_str(), "frame-palette" | "new-menu" | "files")))
         .with_shared_storage_path(path)
         .with_host_module(module(inst.clone(), copy))
         .expect("herdr module is valid");
@@ -1755,17 +1757,30 @@ fn mod_store_path(home: &Path, inst: &Instance) -> PathBuf {
 }
 
 /// Where Herdr offers something to mods: each mod's `module` exports `export`,
-/// which answers `"handled"` or `"pass"`.
+/// which answers `"handled"` or `"pass"`, or, where `answers_path`, the
+/// absolute path of what it made (handled).
 #[derive(Clone, Copy)]
 pub struct Handler {
     pub module: &'static str,
     pub export: &'static str,
+    pub answers_path: bool,
 }
 
-pub const LINK_HANDLER: Handler = Handler { module: "link.js", export: "handleLink" };
+pub const LINK_HANDLER: Handler = Handler { module: "link.js", export: "handleLink", answers_path: false };
+
+pub enum Answer {
+    Pass,
+    Handled(Option<String>),
+}
+
+impl Answer {
+    pub fn handled(&self) -> bool {
+        matches!(self, Answer::Handled(_))
+    }
+}
 
 /// Calls mod `name`'s `handler` with `payload` whether or not the mod is on
-/// screen: true when it handled it, false when it passed.
+/// screen.
 pub fn call_handler(
     handler: Handler,
     name: &str,
@@ -1773,9 +1788,9 @@ pub fn call_handler(
     payload: &Value,
     window: &mut gpui::Window,
     cx: &mut App,
-) -> impl std::future::Future<Output = anyhow::Result<bool>> + use<> {
+) -> impl std::future::Future<Output = anyhow::Result<Answer>> + use<> {
     use std::{future::{Future, poll_fn}, pin::pin, task::Poll};
-    let Handler { module, export } = handler;
+    let Handler { module, export, answers_path } = handler;
     let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
     let call = herdr_shell::ShellRuntime::call_module(dir, module, export, payload, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
@@ -1789,8 +1804,10 @@ pub fn call_handler(
             timeout.as_mut().poll(cx).map(|()| Err(anyhow::anyhow!("{export} did not answer within 30 seconds.")))
         }).await?;
         match answer.as_str() {
-            "handled" => Ok(true),
-            "pass" => Ok(false),
+            "handled" => Ok(Answer::Handled(None)),
+            "pass" => Ok(Answer::Pass),
+            path if answers_path && path.starts_with('/') => Ok(Answer::Handled(Some(answer))),
+            _ if answers_path => anyhow::bail!("{export} returned {answer:?}; expected \"handled\", \"pass\" or an absolute path"),
             _ => anyhow::bail!("{export} returned {answer:?}; expected \"handled\" or \"pass\""),
         }
     }
