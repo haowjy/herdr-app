@@ -190,8 +190,21 @@ export default class Probe extends View {
         const past = await fs.readFile("digits.txt", { position: 2 ** 40, length: 5 });
         const head = await fs.readFile("big.bin", { length: 2 });
         const tail = await fs.readFile("big.bin", { position: big.size - 4 });
+        const empty = await fs.readFile("digits.txt", { position: 2, length: 0 });
+        let linked;
+        try { const link = await fs.stat("link.txt"); linked = `${link.size}:${link.isFile()}`; }
+        catch (error) { linked = "no link"; }
+        let overCap;
+        try { await fs.readFile("big.bin", { position: 1 }); overCap = "allowed"; }
+        catch (error) { overCap = error.message.includes("from byte 1"); }
+        let split;
+        try { await fs.readFile("accent.txt", { length: 2, encoding: "utf8" }); split = "decoded"; }
+        catch (error) { split = error.message.includes("UTF-8"); }
         const refusals = [];
-        for (const options of [{ length: 64 * 1024 * 1024 + 1 }, { position: -1 }, { position: 1.5 }, { start: 0 }]) {
+        for (const options of [
+          { length: 64 * 1024 * 1024 + 1 }, { position: -1 }, { position: 1.5 }, { start: 0 },
+          { position: NaN }, { length: Infinity }, { position: 2 ** 53 },
+        ]) {
           try { await fs.readFile("digits.txt", options); refusals.push("allowed"); }
           catch (error) { refusals.push(error.name); }
         }
@@ -207,6 +220,10 @@ export default class Probe extends View {
           past.length,
           [...head].join(","),
           [...tail].join(","),
+          empty.length,
+          linked,
+          overCap,
+          split,
           refusals.join(","),
           missing,
         ].join("|");
@@ -232,6 +249,11 @@ fn stat_and_ranged_reads_reach_past_the_read_ceiling(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("a granted root");
     std::fs::write(directory.join("digits.txt"), "0123456789").expect("digits");
+    // Bytes 61 C3 A9: two bytes from the start cut `é` in half.
+    std::fs::write(directory.join("accent.txt"), "aé").expect("accent");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("digits.txt", directory.join("link.txt")).expect("in-root link");
+    let linked = if cfg!(unix) { "10:true" } else { "no link" };
 
     // Sparse, and one byte over a whole read's limit plus four marked bytes at
     // its end: reading those must not mean reading the rest.
@@ -258,7 +280,8 @@ fn stat_and_ranged_reads_reach_past_the_read_ceiling(cx: &mut TestAppContext) {
     let rendered = snapshot_text(&mut context, &view);
     assert!(
         rendered.contains(&format!(
-            "10:true:false:true|false:true|{size}|3456|56,57|0|0,0|1,2,3,4|RangeError,TypeError,TypeError,TypeError|true"
+            "10:true:false:true|false:true|{size}|3456|56,57|0|0,0|1,2,3,4|0|{linked}|true|true|\
+             RangeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError|true"
         )),
         "{rendered}"
     );
@@ -338,9 +361,11 @@ fn fs_module_cannot_follow_a_symlink_out_of_a_granted_root(cx: &mut TestAppConte
             r#"fs.readFile("escape/secret.txt", { position: 1, length: 3 })"#,
             r#"fs.stat("escape/secret.txt")"#,
             r#"fs.stat("escape")"#,
+            r#"fs.stat("../outside/secret.txt")"#,
+            r#"fs.readFile("../outside/secret.txt", { position: 1, length: 3 })"#,
         ],
     );
-    assert_eq!(rendered.matches("rejected:").count(), 4, "{rendered}");
+    assert_eq!(rendered.matches("rejected:").count(), 6, "{rendered}");
     assert!(!rendered.contains("unexpectedly allowed"), "{rendered}");
     let _ = std::fs::remove_dir_all(&base);
 }

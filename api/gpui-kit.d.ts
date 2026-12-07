@@ -22304,7 +22304,11 @@ declare module "fs/promises" {
   export interface Stats { size: number; mtimeMs: number; isFile(): boolean; isDirectory(): boolean; }
   export function readFile(path: string): Promise<Uint8Array>;
   export function readFile(path: string, encoding: "utf8" | { encoding: "utf8" }): Promise<string>;
-  /** `length` bytes from `position`; a range past the end reads what is there. */
+  /**
+   * `length` bytes from `position`; a range past the end reads what is there.
+   * With `encoding: "utf8"` the range itself must be valid UTF-8: one that cuts
+   * a character in two rejects, so read bytes when cutting text at any offset.
+   */
   export function readFile(path: string, options: { position?: number; length?: number; encoding: "utf8" }): Promise<string>;
   export function readFile(path: string, options: { position?: number; length?: number }): Promise<Uint8Array>;
   export function writeFile(path: string, contents: string | Uint8Array): Promise<void>;

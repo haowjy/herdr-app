@@ -162,7 +162,7 @@ pub(super) fn read_file<'js>(
             .map_err(|error| message("read", &name, &error))?;
         let remaining = size.saturating_sub(position);
         if length.is_none() && remaining > MAX_READ_BYTES {
-            return Err(too_large(&name, remaining));
+            return Err(too_large(&name, position, remaining));
         }
         if position > 0 {
             file.seek(SeekFrom::Start(position))
@@ -179,7 +179,7 @@ pub(super) fn read_file<'js>(
             .read_to_end(&mut bytes)
             .map_err(|error| message("read", &name, &error))?;
         if bytes.len() as u64 > MAX_READ_BYTES {
-            return Err(too_large(&name, bytes.len() as u64));
+            return Err(too_large(&name, position, bytes.len() as u64));
         }
         match encoding {
             ReadEncoding::Bytes => Ok(FileContents::Bytes(bytes)),
@@ -549,10 +549,15 @@ fn message(verb: &str, name: &str, error: &std::io::Error) -> String {
     format!("cannot {verb} `{name}`: {error}")
 }
 
-fn too_large(name: &str, size: u64) -> String {
+fn too_large(name: &str, position: u64, bytes: u64) -> String {
+    let what = if position == 0 {
+        format!("`{name}` is {bytes} bytes")
+    } else {
+        format!("`{name}` has {bytes} bytes from byte {position}")
+    };
     format!(
-        "`{name}` is {size} bytes, over the {MAX_READ_BYTES}-byte limit for \
-         fs.readFile; read it in ranges with {{ position, length }}"
+        "{what}, over the {MAX_READ_BYTES}-byte limit for fs.readFile; \
+         read it in ranges with {{ position, length }}"
     )
 }
 
