@@ -306,7 +306,8 @@ export function focused(): ({ space: string; tab: string; pane: string | null; t
  *  Root `terminal_menu?: string` chooses a terminal right-click menu mod (default: "menu").
  *  Unknown names warn and fall back to "menu". This replaces the menu, not its items.
  *  Opens a pointer popup with mod.json overlay width/height (default 220×260).
- *  Root `link_handlers?: string[]` selects terminal link mods in order.
+ *  Root `link_handlers?: string[]` orders link handler mods; unlisted installed ones follow
+ *  in name order, and `"!name"` turns one off.
  *  Root `options` declares options for Settings > Look in file order.
  *  A tab block's `content.pane.corners` takes `{ radii: [number, number, number, number], outside: string }`.
  *  The outside color must match the tab block's opaque solid background. */

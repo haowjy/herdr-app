@@ -356,6 +356,22 @@ impl TryFrom<RuleSpec> for Rule {
 
 pub type Handlers = Vec<(String, std::rc::Rc<[Rule]>)>;
 
+/// The handlers a layout runs: the ones its `link_handlers` names, in that
+/// order, then every other installed one in name order. `"!name"` turns one off.
+pub fn active<'a>(listed: &[String], installed: impl IntoIterator<Item = (&'a String, &'a std::rc::Rc<[Rule]>)>) -> Handlers {
+    let installed: Vec<_> = installed.into_iter().filter(|(_, rules)| !rules.is_empty()).collect();
+    let off = |id: &str| listed.iter().any(|l| l.strip_prefix('!') == Some(id));
+    let named = listed.iter().filter_map(|l| installed.iter().find(|(id, _)| *id == l));
+    let rest = installed.iter().filter(|(id, _)| !listed.contains(id));
+    let mut out: Handlers = Vec::new();
+    for (id, rules) in named.chain(rest) {
+        if !off(id) && !out.iter().any(|(o, _)| o == *id) {
+            out.push(((*id).clone(), (*rules).clone()));
+        }
+    }
+    out
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Click {
     /// Each mod receives the link view selected by its first matching rule.
@@ -839,6 +855,21 @@ mod tests {
         assert_eq!(hit.handlers[0].1, json!({"kind":"file", "raw":uri, "path":null}));
         assert_eq!(hit.native, Some(Target::Url(uri)));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_layout_orders_the_handlers_it_names_and_runs_the_rest_after_them() {
+        let png = rules(json!([{"kind": "file", "pattern": "\\.png$"}]));
+        let installed: Vec<(String, std::rc::Rc<[Rule]>)> =
+            ["alpha", "beta", "gamma", "plain"].map(|id| (id.to_owned(), if id == "plain" { rules(json!([])) } else { png.clone() })).into();
+        let names = |listed: &[&str]| -> Vec<String> {
+            let listed: Vec<String> = listed.iter().map(|l| (*l).to_owned()).collect();
+            active(&listed, installed.iter().map(|(id, r)| (id, r))).into_iter().map(|(id, _)| id).collect()
+        };
+        assert_eq!(names(&[]), ["alpha", "beta", "gamma"]);
+        assert_eq!(names(&["gamma", "missing", "plain", "gamma"]), ["gamma", "alpha", "beta"]);
+        assert_eq!(names(&["!alpha", "gamma"]), ["gamma", "beta"]);
+        assert_eq!(names(&["alpha", "!alpha"]), ["beta", "gamma"]);
     }
 
     #[test]

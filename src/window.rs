@@ -483,10 +483,9 @@ pub struct AppWindow {
     toast_scroll: ScrollHandle,
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
-    failed_link_enrollments: HashSet<String>,
     link_errors: BTreeMap<String, String>,
     link_tasks: HashMap<String, Task<()>>,
-    /// View placements and link enrollments already offered to a layout.
+    /// View placements already offered to a layout.
     seen: BTreeSet<String>,
     bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     hidden_fit: pane_size::HiddenFit,
@@ -620,7 +619,6 @@ impl AppWindow {
             toast_scroll: ScrollHandle::new(),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
-            failed_link_enrollments: HashSet::new(),
             link_errors: BTreeMap::new(),
             link_tasks: HashMap::new(),
             seen,
@@ -1184,7 +1182,6 @@ impl AppWindow {
     fn load_layout(&mut self, name: &str) {
         self.reset_divider_interaction();
         self.layout_name = name.to_owned();
-        self.failed_link_enrollments.clear();
         self.written_layout.clear();
         let mut from_file = false;
         // A file that's there but broken or unreadable is shown as shipped for
@@ -1296,7 +1293,6 @@ impl AppWindow {
         if text == self.written_layout {
             return;
         }
-        self.failed_link_enrollments.clear();
         match serde_json::from_str::<Node>(&text) {
             Ok(mut n) => {
                 self.written_layout = text;
@@ -1678,56 +1674,13 @@ impl AppWindow {
         cur
     }
 
-    fn unseen_link_handlers(&self) -> impl Iterator<Item = &String> {
-        let eligible = self.runtime.is_some() && self.layout_file_ok && !shipped_layouts().contains(&self.layout_name.as_str());
-        self.folders.iter().filter(move |(id, found)| {
-            eligible && !found.link_rules.is_empty()
-                && !self.failed_link_enrollments.contains(*id)
-                && !self.seen.contains(&format!("links:{id}"))
-        }).map(|(id, _)| id)
-    }
-
-    fn enroll_link_handlers(&mut self) {
-        let pending: Vec<_> = self.unseen_link_handlers().cloned().collect();
-        if pending.is_empty() || QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
-        let added: Vec<_> = pending.iter().filter(|id| !self.chrome.link_handlers.contains(id)).cloned().collect();
-        if !added.is_empty() {
-            self.chrome_mut().link_handlers.extend(added.iter().cloned());
-            self.save_layout();
-        }
-
-        // A write can fail or lose to an external edit. Remove any unsaved
-        // additions and retry those IDs when the layout changes or reopens.
-        let persisted = std::fs::read_to_string(layout_path(&self.layout_name)).ok()
-            .and_then(|text| serde_json::from_str::<Node>(&text).ok())
-            .map(|layout| layout.link_handlers)
-            .unwrap_or_default();
-        self.chrome.link_handlers.retain(|id| !added.contains(id) || persisted.contains(id));
-        let seen_before = self.seen.len();
-        for id in pending {
-            if persisted.contains(&id) {
-                self.seen.insert(format!("links:{id}"));
-            } else {
-                self.failed_link_enrollments.insert(id);
-            }
-        }
-        if self.seen.len() != seen_before {
-            write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
-        }
-    }
-
     fn refresh_link_handlers(&self) {
-        *self.link_handlers.borrow_mut() = self.chrome.link_handlers.iter().filter_map(|id| {
-            let rules = &self.folders.get(id)?.link_rules;
-            (!rules.is_empty()).then(|| (id.clone(), rules.clone()))
-        }).collect();
+        let installed = self.folders.iter().map(|(id, found)| (id, &found.link_rules));
+        *self.link_handlers.borrow_mut() = crate::links::active(&self.chrome.link_handlers, installed);
     }
 
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.enroll_link_handlers();
         if self.option_projection_dirty {
             let look = self.shown_chrome().look.clone();
             self.refresh_option_projection();
@@ -3853,9 +3806,6 @@ impl AppWindow {
                     if !write_atomic(&layout_path(&self.layout_name), &text) {
                         return self.fail(format!("cannot write layouts/{}.json", self.layout_name));
                     }
-                    if text != self.written_layout {
-                        self.failed_link_enrollments.clear();
-                    }
                     self.written_layout = text;
                     self.layout_file_ok = true;
                     self.reset_divider_interaction();
@@ -4786,7 +4736,7 @@ impl AppWindow {
         if self.seen.len() != seen_before {
             write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
         }
-        if !retry.is_empty() || added || removed || view_changed || layout_changed || self.unseen_link_handlers().next().is_some() {
+        if !retry.is_empty() || added || removed || view_changed || layout_changed {
             self.sync(window, cx);
         } else {
             self.refresh_link_handlers();
@@ -9575,114 +9525,54 @@ export default class Fixture extends View {
     }
 
     #[test]
-    fn link_enrollment_retries_after_an_external_layout_edit() {
-        in_own_process("link_enrollment_loses_to_external_edit");
+    fn link_handlers_run_on_every_layout_without_writing_it() {
+        in_own_process("link_handlers_on_every_layout");
     }
 
     #[gpui::test]
-    fn link_enrollment_loses_to_external_edit(cx: &mut gpui::TestAppContext) {
+    fn link_handlers_on_every_layout(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("link_enrollment_loses_to_external_edit") {
+        if !running_alone("link_handlers_on_every_layout") {
             return;
         }
         let layout = json!({ "id": "root", "type": "row", "children": [] });
-        let (view, cx) = open_window(cx, "example", "", layout.clone());
+        let (view, cx) = open_window(cx, "viewer", "", layout.clone());
         let home = crate::mods::app_dir();
         let path = home.join("layouts/test.json");
-        let folder = home.join("mods/example");
-        std::fs::write(folder.join("link.js"), "export function handleLink() {}").unwrap();
-        std::fs::write(folder.join("mod.json"), r#"{"place":"none","link_handlers":[{"kind":"file","pattern":"\\.png$"}]}"#).unwrap();
-        let mut external = layout;
-        external["gap"] = json!(8);
-        std::fs::write(&path, external.to_string()).unwrap();
-
-        view.update_in(cx, |this, window, cx| {
-            this.sync_folders(window, cx);
-            assert!(this.chrome.link_handlers.is_empty());
-            assert!(!this.seen.contains("links:example"));
-        });
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), external.to_string());
-        let seen = home.join("seen.json");
-        assert!(!std::fs::read_to_string(&seen).unwrap_or_default().contains("links:example"));
-
-        // The same loaded layout would save now, but an ordinary sync must not retry.
-        let original = json!({ "id": "root", "type": "row", "children": [] });
-        std::fs::write(&path, original.to_string()).unwrap();
-        view.update_in(cx, |this, window, cx| this.sync(window, cx));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), original.to_string());
-
-        // Installing a different handler gets a first attempt without retrying the first.
-        let new_handler = home.join("mods/new-link");
-        std::fs::create_dir(&new_handler).unwrap();
-        std::fs::copy(folder.join("link.js"), new_handler.join("link.js")).unwrap();
-        std::fs::copy(folder.join("mod.json"), new_handler.join("mod.json")).unwrap();
-        view.update_in(cx, |this, window, cx| {
-            this.sync_folders(window, cx);
-            this.sync(window, cx);
-            assert!(this.seen.contains("links:new-link"));
-            assert!(!this.seen.contains("links:example"));
-        });
-        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["link_handlers"], json!(["new-link"]));
-
-        std::fs::write(&path, external.to_string()).unwrap();
-        view.update_in(cx, |this, window, cx| this.check_layout_file(window, cx));
-        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["gap"], 8);
-        assert_eq!(saved["link_handlers"], json!(["example"]));
-        assert!(std::fs::read_to_string(&seen).unwrap().contains("links:example"));
-
-        // Even with an unwritable seen marker, a removal must stick in this session.
-        std::fs::remove_file(&seen).unwrap();
-        std::fs::create_dir(&seen).unwrap();
-        let other = home.join("mods/other");
-        std::fs::create_dir(&other).unwrap();
-        std::fs::copy(folder.join("link.js"), other.join("link.js")).unwrap();
-        std::fs::copy(folder.join("mod.json"), other.join("mod.json")).unwrap();
-        view.update_in(cx, |this, window, cx| {
-            this.sync_folders(window, cx);
-            assert!(this.seen.contains("links:other"));
-        });
-        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["link_handlers"], json!(["example", "other"]));
-        std::fs::write(&path, external.to_string()).unwrap();
-        view.update_in(cx, |this, window, cx| this.check_layout_file(window, cx));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), external.to_string());
-    }
-
-    #[test]
-    fn new_link_rules_enroll_after_the_layout_is_repaired() {
-        in_own_process("link_enrollment_waits_for_layout_repair");
-    }
-
-    #[gpui::test]
-    fn link_enrollment_waits_for_layout_repair(cx: &mut gpui::TestAppContext) {
-        if !running_alone("link_enrollment_waits_for_layout_repair") {
-            return;
+        for name in ["viewer", "other"] {
+            let folder = home.join("mods").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("link.js"), r#"export function handleLink({ link, source }) {
+                return "pass";
+            }"#).unwrap();
+            std::fs::write(folder.join("mod.json"), r#"{"place":"none","link_handlers":[{"kind":"file","pattern":"\\.md$"}]}"#).unwrap();
         }
-        let layout = serde_json::json!({ "id": "root", "type": "row", "children": [] });
-        let (view, cx) = open_window(cx, "existing", "", layout.clone());
-        let home = crate::mods::app_dir();
-        let path = home.join("layouts/test.json");
-        std::fs::write(&path, "{").unwrap();
-        let folder = home.join("mods/existing");
-        std::fs::write(folder.join("link.js"), r#"export function handleLink() { return "handled"; }"#).unwrap();
-        std::fs::write(folder.join("mod.json"), r#"{"place":"none","link_handlers":[{"kind":"url","pattern":"^https://example.com/"}]}"#).unwrap();
+        let active = |this: &super::AppWindow| this.link_handlers.borrow().iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        let main = std::fs::read_to_string(super::layout_path("main")).ok();
 
+        // Installed handlers run on personal and shipped layouts, and neither file is written.
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            assert_eq!(active(this), ["other", "viewer"]);
+            this.load_layout("main");
+            this.refresh_link_handlers();
+            assert_eq!(active(this), ["other", "viewer"]);
+            this.load_layout("test");
+            this.sync(window, cx);
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), layout.to_string());
+        assert_eq!(std::fs::read_to_string(super::layout_path("main")).ok(), main);
+
+        // The layout's own list orders them and turns one off.
+        let mut listed = layout.clone();
+        listed["link_handlers"] = json!(["viewer", "!other"]);
+        std::fs::write(&path, listed.to_string()).unwrap();
         view.update_in(cx, |this, window, cx| {
             this.check_layout_file(window, cx);
-            this.sync_folders(window, cx);
-            assert!(this.chrome.link_handlers.is_empty());
-            assert!(!this.seen.contains("links:existing"));
+            assert_eq!(active(this), ["viewer"]);
         });
 
-        std::fs::write(&path, layout.to_string()).unwrap();
-        view.update_in(cx, |this, window, cx| {
-            this.check_layout_file(window, cx);
-            this.sync_folders(window, cx);
-        });
-        let saved: super::Node = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        assert_eq!(saved.link_handlers, ["existing"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), listed.to_string());
     }
 
     #[test]

@@ -337,9 +337,10 @@ Properties any node can have:
   right-clicks (including Shift+right-click). Omit it for the shipped `menu`;
   an unknown mod logs a warning and falls back to `menu`. Clone a shipped
   layout before changing this field. Other menus are unchanged.
-- Root only: `"link_handlers": ["my-browser", "my-viewer"]` chooses which mods
-  handle Ctrl-clicks (Cmd-clicks on macOS) in terminals, in order. Clone a
-  shipped layout before adding link handlers.
+- Root only: `"link_handlers": ["my-browser", "my-viewer"]` orders the mods
+  that handle Ctrl-clicks (Cmd-clicks on macOS) in terminals. Installed link handlers it doesn't name run after them, in name
+  order; `"!my-viewer"` turns one off on this layout. Clone a shipped layout
+  to change its order.
 - Root only: `"toast": "my-toast"` chooses the mod that shows notifications
   (Herdr's own and every `notify()`), in place of the shipped `toast`; an
   unknown mod logs a warning and falls back to `toast`. It gets the same
@@ -1183,8 +1184,13 @@ recognized paths that are missing or remote. Rules use Rust regex search.
 File rules match decoded `file:` paths, and URL rules match the full URI.
 Each mod gets the link kind from its first matching rule. Plain paths use the
 native diagnostic suffix fallback. Bare filenames and backslash paths are skipped.
-The first time a mod has link rules on a personal layout, Herdr adds it to
-that layout. Edit `link_handlers` to reorder or remove it.
+Every installed mod with link rules handles links on every layout, the
+shipped ones included; Herdr writes nothing into the layout for it. A layout's
+root `link_handlers` puts the mods it names first, in its order, and
+`"!name"` there turns a mod off on that layout. Earlier versions wrote each
+new handler into a personal layout's list, so deleting it from the list
+turned it off; now a handler deleted from the list comes back until the list
+says `"!name"`.
 
 Export `handleLink(click)` from `link.js` (it can be async). It receives
 `{link, source}` and can import the usual functions from `"herdr"`. The source
