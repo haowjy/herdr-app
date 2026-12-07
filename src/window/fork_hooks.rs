@@ -82,9 +82,15 @@ impl AppWindow {
     /// `callHandler`: runs mod `to`'s `handler` with `payload`. A failure shows
     /// a toast like a failed link handler and answers handled: it stops there.
     pub(super) fn call_mod_handler(&mut self, handler: mods::Handler, to: String, payload: Value, reply: async_channel::Sender<mods::Answer>, window: &mut Window, cx: &mut Context<Self>) {
-        let call = match self.folders.get(&to) {
-            Some(found) => Ok(mods::call_handler(handler, &to, &found.dir.clone(), &payload, window, cx)),
-            None => Err(anyhow::anyhow!("no mod folder {to:?}")),
+        // From mods/ itself, as the menus and Files find handlers: a mod with
+        // only paste.js or row.js isn't among the mods the window loads.
+        let dir = mods::mods_dir().join(&to);
+        let call = if to.is_empty() || to.starts_with('.') || to.contains(['/', '\\']) {
+            Err(anyhow::anyhow!("no mod named {to:?}"))
+        } else if !dir.join(handler.module).is_file() {
+            Err(anyhow::anyhow!("mods/{to} has no {}", handler.module))
+        } else {
+            Ok(mods::call_handler(handler, &to, &dir, &payload, window, cx))
         };
         cx.spawn_in(window, async move |this, cx| {
             let answer = match call {
