@@ -31,18 +31,34 @@ offer files the same way: `offerFile` resolves true when a handler took the
 file or failed (Herdr has shown the error), and false when the caller should
 open it itself; it rejects only when the path isn't absolute.
 
-### Rows in the + menu: `menus` in `mod.json`
+### Rows in menus: `menus` in `mod.json`
 
-`"menus"` in `mod.json` adds rows to the tab bar's + menu each time it
-opens, after Herdr's own rows and below a line. Each row has `"menu": "new"`
-and a `title`; `icon` is an optional SVG path such as
-`"mods/<name>/icon.svg"`. A row with a `command` runs it with `args`, checked
-like a palette entry. A row without one opens this mod as an overlay, sized
-by its `mod.json` `"overlay"` (a dialog unless that says otherwise), with
-`props()` = `{menu, target, args, overlay}`: `args` is the row's optional
-`args` object (`{}` if absent), so a mod with several rows can tell which
-one was picked, and `target` is `{space, folder}` (the active space and the
-focused pane's folder). For example:
+`"menus"` in `mod.json` adds rows to Herdr's menus each time one opens:
+`"menu": "new"` for the tab bar's + menu (after Herdr's own rows, below a
+line) and `"menu": "files"` for the right-click menu on a row of the Files
+panel. Each row has a `title`; `icon` is an optional SVG path such as
+`"mods/<name>/icon.svg"`. What a picked row does depends on its kind:
+
+- `command`: runs that command with `args`, checked like a palette entry.
+  Its `args` are fixed, so it can't act on what was right-clicked.
+- `"handler": true`: calls this mod's `row.js` export
+  `handleRow({menu, target, args})`, whether or not the mod is on screen; no
+  window opens. Return `"handled"` (or `"pass"`). Use it for a row that acts
+  on its target at once (copy a path, open a pane). A handler that throws or
+  takes over 30 seconds shows a toast.
+- Neither: opens this mod as an overlay, sized by its `mod.json`
+  `"overlay"` (a dialog unless that says otherwise), with `props()` =
+  `{menu, target, args, overlay}`.
+
+`args` is the row's optional `args` object (`{}` if absent), so a mod with
+several rows can tell which one was picked. `target` is what the menu is
+for: in `new`, `{space, folder}` (the active space and the focused pane's
+folder); in `files`, `{path, on, dir, isDir}` (the clicked row's absolute
+path on machine `on`, null for this one; `dir` the folder the Files header
+names; whether it is a folder). A `files` row can show for some rows only:
+`"kind": "file"` or `"dir"`, and `"extensions": ["html", "htm"]` (files
+whose name ends in one, any case). With no row for the clicked item,
+right-click does nothing. For example:
 
 ```json
 {
@@ -50,17 +66,65 @@ focused pane's folder). For example:
   "overlay": { "kind": "dialog", "width": 460, "height": 280 },
   "menus": [
     { "menu": "new", "title": "New checkout…", "icon": "mods/my-checkout/icon.svg" },
-    { "menu": "new", "title": "Open the palette", "command": "app.palette" }
+    { "menu": "new", "title": "Open the palette", "command": "app.palette" },
+    { "menu": "files", "title": "Copy path", "handler": true, "args": { "do": "copy" } },
+    { "menu": "files", "title": "Open in viewer", "kind": "dir", "handler": true, "args": { "do": "open" } }
   ]
 }
 ```
 
+```js
+// row.js
+import { exec, run } from "herdr";
+export async function handleRow({ target, args }) {
+  if (args.do === "copy") await exec("sh", ["-c", 'printf %s "$1" | pbcopy', "copy", target.path]);
+  else run("pane.split", { direction: "right", mod: "my-viewer", props: { dir: target.path, on: target.on } });
+  return "handled";
+}
+```
+
+A handler is a plain function with no view context (`cx`), so it has no
+`cx.write_to_clipboard`: reach the clipboard with a program you run with
+`exec` (`pbcopy` here, on macOS).
+
+A folder in Files expands on a single click and has no double-click; a mod
+that opens folders adds a `"kind": "dir"` row like the one above.
+
 Malformed rows are skipped without a warning: an unknown `menu`, a missing
-or blank `title`, a blank `icon`, `args` that isn't an object, a command that
-isn't an app command with its required arguments or this mod's own
-`<mod>.<command>`, `mod.open` of a mod that isn't there, or a row without a
-command in a mod without `main.js`. If a row doesn't show, check it against
-these. A mod can't remove or reorder Herdr's rows.
+or blank `title`, a blank `icon`, `args` that isn't an object, `handler`
+that isn't `true` or comes with a `command`, a `kind` other than `file` or
+`dir`, `extensions` that isn't a list of names, a command that isn't an app
+command with its required arguments or this mod's own `<mod>.<command>`,
+`mod.open` of a mod that isn't there, a handler row in a mod without
+`row.js`, or an overlay row in a mod without `main.js`. If a row doesn't
+show, check it against these. A mod can't remove or reorder Herdr's rows.
+
+### Paste into Files: `"paste_handler": true`
+
+Click the Files panel and press Ctrl-V, Ctrl-Shift-V or Cmd-V on macOS: with
+`"paste_handler": true` in its `mod.json`, a mod's `paste.js` export
+`handlePaste({dir, on})` gets the paste. `dir` is the folder the Files header
+names (the root of the list, even with folders below it open), on machine
+`on` (null for this one). Herdr reads no clipboard for it: read it yourself
+(with a program you run with `exec`: a handler has no `cx`). Return `"pass"` to let
+the next mod try (mods go in name order), `"handled"`, or the absolute path
+of the file you saved: Files opens the folders down to it and highlights it.
+A handler that throws or takes over 30 seconds shows a toast and stops the
+paste. For example:
+
+```js
+// paste.js
+import { exec } from "herdr";
+export async function handlePaste({ dir, on }) {
+  const r = await exec("python3", ["/path/to/save-clipboard.py", dir, on ?? ""]);
+  return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : "pass";
+}
+```
+
+Files takes the keyboard on a click only while an installed mod declares a
+paste handler; otherwise a click in Files leaves the keyboard with the pane,
+as before. Terminal paste is unchanged: the paste key reaches Files only
+while Files has the keyboard.
 
 ### File metadata and byte ranges
 
