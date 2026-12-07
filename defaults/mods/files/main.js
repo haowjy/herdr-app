@@ -88,8 +88,6 @@ export default class Files extends View {
   init(_props, cx) {
     if (props()?.menu) return void (this.popup = new RowsMenu(cx));
     this.focus = cx.focus_handle();
-    this.pasteMods = [];
-    loadPasteMods(this, cx);
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
@@ -293,6 +291,7 @@ export default class Files extends View {
 
   render(cx) {
     if (this.popup) return this.popup.render(cx);
+    if (!this.pasteMods) loadPasteMods(this, cx);
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme();
@@ -300,7 +299,7 @@ export default class Files extends View {
     const bare = props()?.bare === true;
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .track_focus(this.focus).on_key_down((e, cx) => onKeyDown(this, e, cx))
-      .on_mouse_down("left", (_e, cx) => { if (this.pasteMods.length) this.focus.focus(); loadPasteMods(this, cx); })
+      .on_mouse_down("left", (_e, cx) => { if (this.pasteMods?.length) this.focus.focus(); loadPasteMods(this, cx); })
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))

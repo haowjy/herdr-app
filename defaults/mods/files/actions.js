@@ -9,9 +9,11 @@ const pasteKey = e => !e.is_held && (e.keystroke === "ctrl-v" || e.keystroke ===
 
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
 
-// `files.pasteMods`: the mods that handle a paste into Files, in name order.
-// Files takes the keyboard on a click only while there is one.
+// `files.pasteMods`: the mods that handle a paste into Files, in name order,
+// read on the first render and each click. Files takes the keyboard on a click
+// only while there is one.
 export function loadPasteMods(files, cx) {
+  files.pasteMods ??= [];
   cx.spawn(async () => {
     files.pasteMods = (await installed()).mods.filter(m => m.manifest?.paste_handler === true).map(m => m.name);
   });
@@ -30,7 +32,7 @@ async function paste(mods, dir, on) {
 // A paste key while Files has the keyboard goes to those mods with the folder
 // the header names; Files then shows and highlights the file a handler answers with.
 export function onKeyDown(files, e, cx) {
-  if (!pasteKey(e) || !files.pasteMods.length) return;
+  if (!pasteKey(e) || !files.pasteMods?.length) return;
   cx.stop_propagation();
   const context = files.context, root = context?.cwd;
   if (!root) return;

@@ -104,6 +104,7 @@ import {
   pickFolder,
   pickFiles,
   offerFile,
+  callHandler,
   playSound,
   run,
   machines,
@@ -491,6 +492,7 @@ export default class KitchenSink extends View {
       await pickFolder({ prompt: "Pick" });
       await pickFiles({ prompt: "Pick", multiple: true });
       await offerFile("/fixture/project/README.md", { on: null, cwd: "/fixture/project" });
+      await callHandler("fixture", "paste", { dir: "/fixture/project", on: null });
       await feedbackPickImages();
       await sendFeedback(preview.body, []);
       await nextCommand();
