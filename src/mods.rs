@@ -1747,26 +1747,45 @@ fn mod_store_path(home: &Path, inst: &Instance) -> PathBuf {
     home.join("data").join(&inst.name).join(file)
 }
 
-pub fn handle_link(
+/// Where Herdr offers something to mods: each mod's `module` exports `export`,
+/// which answers `"handled"` or `"pass"`.
+#[derive(Clone, Copy)]
+pub struct Handler {
+    pub module: &'static str,
+    pub export: &'static str,
+}
+
+pub const LINK_HANDLER: Handler = Handler { module: "link.js", export: "handleLink" };
+
+/// Calls mod `name`'s `handler` with `payload` whether or not the mod is on
+/// screen: true when it handled it, false when it passed.
+pub fn call_handler(
+    handler: Handler,
     name: &str,
     dir: &Path,
-    click: &Value,
+    payload: &Value,
     window: &mut gpui::Window,
     cx: &mut App,
-) -> impl std::future::Future<Output = anyhow::Result<String>> + use<> {
+) -> impl std::future::Future<Output = anyhow::Result<bool>> + use<> {
     use std::{future::{Future, poll_fn}, pin::pin, task::Poll};
+    let Handler { module, export } = handler;
     let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
-    let call = herdr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
+    let call = herdr_shell::ShellRuntime::call_module(dir, module, export, payload, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     async move {
         let mut call = pin!(call);
         let mut timeout = pin!(timeout);
-        poll_fn(|cx| {
+        let answer = poll_fn(|cx| {
             if let Poll::Ready(result) = call.as_mut().poll(cx) {
                 return Poll::Ready(result);
             }
-            timeout.as_mut().poll(cx).map(|()| Err(anyhow::anyhow!("The link handler did not answer within 30 seconds.")))
-        }).await
+            timeout.as_mut().poll(cx).map(|()| Err(anyhow::anyhow!("{export} did not answer within 30 seconds.")))
+        }).await?;
+        match answer.as_str() {
+            "handled" => Ok(true),
+            "pass" => Ok(false),
+            _ => anyhow::bail!("{export} returned {answer:?}; expected \"handled\" or \"pass\""),
+        }
     }
 }
 

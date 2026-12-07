@@ -2412,10 +2412,21 @@ impl AppWindow {
             "tab": tab.or_else(|| self.model.active_tab()).map(|t| &t.id),
             "space": space.map(|s| &s.id),
         });
-        let handlers: Vec<_> = click.handlers.iter().map(|(id, link)| {
-            (id.clone(), (self.folders.get(id).map(|f| f.dir.clone()), link.clone()))
-        }).collect();
         let native = click.native.clone();
+        self.offer_link(click.handlers.clone(), source, move |handled| {
+            if handled == Ok(false) && let Some(target) = native {
+                crate::links::open(&target);
+            }
+        }, window, cx);
+    }
+
+    /// Offers a link to its handlers in order; `done` gets whether one took it.
+    /// A failing handler stops the offer, shows a toast and stays in `herdr-app status`.
+    fn offer_link(&mut self, handlers: Vec<(String, Value)>, source: Value, done: impl FnOnce(Result<bool, String>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        let handlers: Vec<_> = handlers.into_iter().map(|(id, link)| {
+            let dir = self.folders.get(&id).map(|f| f.dir.clone());
+            (id, (dir, link))
+        }).collect();
         let id = mods::new_overlay_id();
         let task_id = id.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -2424,7 +2435,7 @@ impl AppWindow {
                     this.link_errors.remove(name);
                     let dir = dir.ok_or_else(|| anyhow::anyhow!("no mod folder {name:?}"))?;
                     let payload = json!({ "link": link, "source": source });
-                    Ok::<_, anyhow::Error>(mods::handle_link(name, &dir, &payload, window, cx))
+                    Ok::<_, anyhow::Error>(mods::call_handler(mods::LINK_HANDLER, name, &dir, &payload, window, cx))
                 });
                 async move {
                     let call = call.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
@@ -2436,16 +2447,12 @@ impl AppWindow {
                     task.detach();
                 }
                 match result {
-                    Ok(false) => {
-                        if let Some(target) = native {
-                            crate::links::open(&target);
-                        }
-                    }
-                    Ok(true) => {}
+                    Ok(handled) => done(Ok(handled)),
                     Err((name, error)) => {
                         tracing::warn!(mod_name = %name, "link.js: {error}");
                         this.error_notice(&format!("Link handler {name} failed"), &error, window, cx);
-                        this.link_errors.insert(name, error);
+                        this.link_errors.insert(name.clone(), error.clone());
+                        done(Err(format!("Link handler {name} failed: {error}")));
                     }
                 }
             });
@@ -9484,11 +9491,11 @@ export default class Fixture extends View {
         let completed = Rc::new(RefCell::new(Vec::new()));
         let start = |key, delay, cx: &mut gpui::VisualTestContext| {
             let call = view.update_in(cx, |_, window, cx| {
-                crate::mods::handle_link("viewer", &folder, &json!({ "key": key, "delay": delay }), window, cx)
+                crate::mods::call_handler(crate::mods::LINK_HANDLER, "viewer", &folder, &json!({ "key": key, "delay": delay }), window, cx)
             });
             let completed = completed.clone();
             cx.spawn(move |_| async move {
-                assert_eq!(call.await.unwrap(), "handled");
+                assert!(call.await.unwrap());
                 completed.borrow_mut().push(key);
             }).detach();
             cx.run_until_parked();

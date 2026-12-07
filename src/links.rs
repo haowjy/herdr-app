@@ -464,14 +464,11 @@ pub async fn dispatch<T, F>(
     mut call: impl FnMut(&str, T) -> F,
 ) -> Result<bool, (String, String)>
 where
-    F: std::future::Future<Output = Result<String, String>>,
+    F: std::future::Future<Output = Result<bool, String>>,
 {
     for (name, entry) in handlers {
-        let result = call(&name, entry).await.map_err(|error| (name.clone(), error))?;
-        match result.as_str() {
-            "handled" => return Ok(true),
-            "pass" => {}
-            _ => return Err((name, format!("handleLink returned {result:?}; expected \"handled\" or \"pass\""))),
+        if call(&name, entry).await.map_err(|error| (name.clone(), error))? {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -877,17 +874,16 @@ mod tests {
         use std::{future::{Future, ready}, pin::pin, task::{Context, Poll, Waker}};
 
         for (second, expected, calls) in [
-            (Ok("pass"), Ok(false), 3),
-            (Ok("handled"), Ok(true), 2),
-            (Ok("invalid"), Err(("second".to_owned(), "handleLink returned \"invalid\"; expected \"handled\" or \"pass\"".into())), 2),
+            (Ok(false), Ok(false), 3),
+            (Ok(true), Ok(true), 2),
             (Err("tunnel failed"), Err(("second".to_owned(), "tunnel failed".into())), 2),
         ] {
             let mut visited = Vec::new();
-            let handlers = [("first".into(), Ok("pass")), ("second".into(), second), ("third".into(), Ok("pass"))];
+            let handlers = [("first".into(), Ok(false)), ("second".into(), second), ("third".into(), Ok(false))];
             {
                 let mut future = pin!(dispatch(handlers, |name, result| {
                     visited.push(name.to_owned());
-                    ready(result.map(str::to_owned).map_err(str::to_owned))
+                    ready(result.map_err(str::to_owned))
                 }));
                 assert_eq!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(expected));
             }
