@@ -54,7 +54,7 @@ test("Files offers a clicked file to link handlers and previews it only when non
   }
 });
 
-test("Files ignores a click whose handlers answer after a later click or back", async () => {
+test("Files keeps only the latest click, whatever order handlers answer in", async () => {
   const answers = new Map<string, (taken: boolean) => void>();
   const Files = new Function("View", "readTextFile", "offerFile", `${source.replace(/^import .*;$/gm, "").replace("export default class", "class")}; return Files;`)(
     class {}, async () => "text", (path: string) => new Promise(resolve => answers.set(path, resolve)),
@@ -65,6 +65,8 @@ test("Files ignores a click whose handlers answer after a later click or back", 
   const pending: Promise<void>[] = [];
   const cx = { notify() {}, spawn: (f: (cx: unknown) => Promise<void>) => { pending.push(f(cx)); } };
   const settle = async () => { while (pending.length) await pending.shift(); };
+  // Lets answered offers finish while others still wait.
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
   files.open("a.md", cx);
   files.open("b.md", cx);
@@ -72,6 +74,25 @@ test("Files ignores a click whose handlers answer after a later click or back", 
   answers.get("/repo/a.md")!(false);
   await settle();
   expect(files.file).toBe("b.md");
+
+  // The newer click wins even when the older one answers first.
+  files.open("a.md", cx);
+  files.open("b.md", cx);
+  answers.get("/repo/a.md")!(false);
+  await tick();
+  answers.get("/repo/b.md")!(false);
+  await settle();
+  expect(files.file).toBe("b.md");
+
+  // A newer click a handler took stops an older one's late preview.
+  files.show(null);
+  files.open("a.md", cx);
+  files.open("b.md", cx);
+  answers.get("/repo/b.md")!(true);
+  await tick();
+  answers.get("/repo/a.md")!(false);
+  await settle();
+  expect(files.file).toBe(null);
 
   files.open("c.md", cx);
   files.show(null);
