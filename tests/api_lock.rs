@@ -18,8 +18,7 @@ fn current_gpui_kit_dts() -> String {
 }
 
 fn current_herdr_dts() -> String {
-    std::fs::read_to_string(repo_root().join("defaults/herdr.d.ts"))
-        .expect("read defaults/herdr.d.ts")
+    ["defaults/herdr.d.ts", "defaults/herdr.fork.d.ts"].map(|f| std::fs::read_to_string(repo_root().join(f)).expect(f)).concat()
         .replace("\r\n", "\n")
 }
 

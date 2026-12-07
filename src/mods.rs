@@ -72,7 +72,7 @@ pub fn mods_dir() -> PathBuf {
     app_dir().join("mods")
 }
 
-const AGENTS_MD: &str = include_str!("../defaults/AGENTS.md");
+const AGENTS_MD: &str = concat!(include_str!("../defaults/AGENTS.md"), include_str!("../defaults/AGENTS.fork.md"));
 
 /// Writes the agent guide and API types, and installs or updates the default
 /// mods. Shipped mods are replaced whole; edits are first moved to a clone.
@@ -1062,7 +1062,8 @@ pub fn from_host(v: &HostValue) -> Value {
     }
 }
 
-pub const DECLARATIONS: &str = include_str!("../defaults/herdr.d.ts");
+pub const DECLARATIONS: &str = concat!(include_str!("../defaults/herdr.d.ts"), include_str!("../defaults/herdr.fork.d.ts"));
+mod fork;
 
 fn strings(v: Option<&HostValue>) -> Vec<String> {
     v.and_then(HostValue::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()).unwrap_or_default()
@@ -1500,18 +1501,6 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let list: Vec<Value> = crate::settings::themes().into_iter().map(|(name, colors)| json!({ "light": crate::settings::theme_is_light(&name), "name": name, "colors": colors })).collect();
             Ok(to_host(&Value::Array(list)))
         })
-        .async_function("offerFile", {
-            let from = inst.name.clone();
-            move |a| {
-                let path = a.string(0)?.to_owned();
-                let (reply, answer) = async_channel::bounded(1);
-                request(Request::OfferFile { from: from.clone(), path, on: opt_str(a.get(1), "on"), cwd: opt_str(a.get(1), "cwd"), reply });
-                Ok(async move {
-                    let handled = answer.recv().await.map_err(|_| HostError::new("no window to offer the file to"))?;
-                    handled.map(HostValue::Bool).map_err(HostError::new)
-                })
-            }
-        })
         .function("playSound", |a| {
             crate::sound::play(a.string(0)?);
             Ok(HostValue::Null)
@@ -1638,6 +1627,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let rx = commands.clone();
             Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("herdr-app is shutting down")) })
         });
+    let module = fork::functions(module, &inst);
     if settings_frame {
         module
             .function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))
@@ -1741,8 +1731,8 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
     let _ = std::fs::create_dir_all(path.parent().unwrap());
     let policy = herdr_shell::policy::Policy::new()
         .with_application(inst.key())
-        // The shipped palette and menus read manifests even when the app home is outside the login home.
-        .with_capabilities(capabilities_at(home(), app_dir(), matches!(inst.name.as_str(), "frame-palette" | "menu" | "new-menu" | "sheet-side")))
+        // The shipped palette and + menu read manifests even when the app home is outside the login home.
+        .with_capabilities(capabilities_at(home(), app_dir(), matches!(inst.name.as_str(), "frame-palette" | "new-menu")))
         .with_shared_storage_path(path)
         .with_host_module(module(inst.clone(), copy))
         .expect("herdr module is valid");

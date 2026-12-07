@@ -1,13 +1,11 @@
 // Context menus (Herdr's items). Opened as a popup with
 // props { tab: "pane" | "tab" | "space" | "global", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
-// a command "worktree" opens the worktree dialog instead. Rows mods add to the
-// pane, tab and space menus (`menus` in their mod.json) follow Herdr's.
+// a command "worktree" opens the worktree dialog instead.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec } from "herdr";
-import { modRows, runRow } from "./rows.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -146,14 +144,9 @@ export default class Menu extends View {
   init(_props, cx) {
     this.at = 0;
     this.git = null;
-    this.added = [];
     this.handle = cx.focus_handle();
     this.handle.focus();
     const p = props();
-    cx.spawn(async (cx) => {
-      this.added = await modRows(p?.tab);
-      if (this.added.length) cx.notify();
-    });
     const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
     const folder = space && place(space);
     if (folder)
@@ -163,24 +156,17 @@ export default class Menu extends View {
       });
   }
 
-  // Herdr's items, then the rows mods add as [label, command, args, row].
-  list() {
-    return [...items(props(), this.git), ...this.added.map((r) => [r.title, r.command ?? "", r.args, r])];
-  }
-
   choose(i, cx) {
-    const it = this.list()[i];
+    const it = items(props(), this.git)[i];
     if (!it) return;
-    const p = props();
-    closeOverlay(p?.overlay);
-    if (it[3]) runRow(it[3], p.tab, p.target);
-    else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+    closeOverlay(props()?.overlay);
+    if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }
 
   render(cx) {
     const t = theme();
-    const list = this.list();
+    const list = items(props(), this.git);
     return v_flex()
       .id("menu")
       .track_focus(this.handle)
@@ -200,7 +186,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[3] ? !list[i - 1][3] : it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(31)
@@ -213,7 +199,7 @@ export default class Menu extends View {
             .when(i === this.at, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.choose(i, cx))
-            .child(svg(it[3]?.icon ?? menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
+            .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().child(it[0]))
             .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),

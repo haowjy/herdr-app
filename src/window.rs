@@ -11,6 +11,7 @@ mod movable;
 mod pane_drag;
 mod pane_size;
 mod titlebar;
+mod fork_hooks;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
 use crate::model::{self, Tab, Model};
@@ -2419,79 +2420,6 @@ impl AppWindow {
                 crate::links::open(&target);
             }
         }, window, cx);
-    }
-
-    /// `offerFile` from mod `from`: the link handlers get the file as if it
-    /// were Ctrl/Cmd-clicked in the focused pane; `reply` gets whether it was
-    /// taken (or a handler failed), or why the offer itself was wrong.
-    fn offer_file(&mut self, from: String, path: String, on: Option<String>, cwd: Option<String>, reply: async_channel::Sender<Result<bool, String>>, window: &mut Window, cx: &mut Context<Self>) {
-        let remote = on.is_some();
-        // Taken at click time: focus can move while the path resolves.
-        let source = json!({
-            "terminal": null,
-            "mod": from,
-            "machine": on,
-            "cwd": cwd,
-            "pane": self.model.focused_pane(),
-            "tab": self.model.active_tab().map(|t| &t.id),
-            "space": self.model.active_space().map(|s| &s.id),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let resolved = cx.background_executor().spawn(async move { crate::links::resolve_offered(&path, remote) }).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let resolved = match resolved {
-                    Ok(resolved) => resolved,
-                    Err(error) => { let _ = reply.try_send(Err(error)); return; }
-                };
-                let handlers = resolved.click(&this.link_handlers.borrow()).map(|click| click.handlers).unwrap_or_default();
-                if handlers.is_empty() {
-                    let _ = reply.try_send(Ok(false));
-                    return;
-                }
-                this.offer_link(handlers, source, move |taken| { let _ = reply.try_send(Ok(taken)); }, window, cx);
-            });
-        }).detach();
-    }
-
-    /// Offers a link to its handlers in order; `done` gets whether one took it.
-    /// A failing handler counts as taken: it stops the offer, shows a toast and
-    /// stays in `herdr-app status`.
-    fn offer_link(&mut self, handlers: Vec<(String, Value)>, source: Value, done: impl FnOnce(bool) + 'static, window: &mut Window, cx: &mut Context<Self>) {
-        let handlers: Vec<_> = handlers.into_iter().map(|(id, link)| {
-            let dir = self.folders.get(&id).map(|f| f.dir.clone());
-            (id, (dir, link))
-        }).collect();
-        let id = mods::new_overlay_id();
-        let task_id = id.clone();
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let result = crate::links::dispatch(handlers, |name, (dir, link)| {
-                let call = this.update_in(cx, |this, window, cx| {
-                    this.link_errors.remove(name);
-                    let dir = dir.ok_or_else(|| anyhow::anyhow!("no mod folder {name:?}"))?;
-                    let payload = json!({ "link": link, "source": source });
-                    Ok::<_, anyhow::Error>(mods::call_handler(mods::LINK_HANDLER, name, &dir, &payload, window, cx))
-                });
-                async move {
-                    let call = call.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
-                    call.await.map_err(|e| format!("{e:#}"))
-                }
-            }).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(task) = this.link_tasks.remove(&task_id) {
-                    task.detach();
-                }
-                match result {
-                    Ok(handled) => done(handled),
-                    Err((name, error)) => {
-                        tracing::warn!(mod_name = %name, "link.js: {error}");
-                        this.error_notice(&format!("Link handler {name} failed"), &error, window, cx);
-                        this.link_errors.insert(name, error);
-                        done(true);
-                    }
-                }
-            });
-        });
-        self.link_tasks.insert(id, task);
     }
 
     fn tell_term(&self, view: &Entity<TerminalView>, addr: &str, cx: &mut Context<Self>) {
@@ -9566,73 +9494,119 @@ export default class Fixture extends View {
         });
     }
 
+    include!("window/fork_tests.rs");
+
     #[test]
-    fn link_handlers_run_on_every_layout_without_writing_it() {
-        in_own_process("link_handlers_on_every_layout");
+    #[ignore = "fork: link handlers run on every layout"]
+    fn link_enrollment_retries_after_an_external_layout_edit() {
+        in_own_process("link_enrollment_loses_to_external_edit");
     }
 
     #[gpui::test]
-    fn link_handlers_on_every_layout(cx: &mut gpui::TestAppContext) {
+    fn link_enrollment_loses_to_external_edit(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("link_handlers_on_every_layout") {
+        if !running_alone("link_enrollment_loses_to_external_edit") {
             return;
         }
         let layout = json!({ "id": "root", "type": "row", "children": [] });
-        let (view, cx) = open_window(cx, "viewer", "", layout.clone());
+        let (view, cx) = open_window(cx, "example", "", layout.clone());
         let home = crate::mods::app_dir();
         let path = home.join("layouts/test.json");
-        for name in ["viewer", "other"] {
-            let folder = home.join("mods").join(name);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("link.js"), r#"export function handleLink({ link, source }) {
-                if (link.raw.endsWith("odd.md")) return "nope";
-                return source.terminal === null && source.mod === "files" && link.path === link.raw ? "handled" : "pass";
-            }"#).unwrap();
-            std::fs::write(folder.join("mod.json"), r#"{"place":"none","link_handlers":[{"kind":"file","pattern":"\\.md$"}]}"#).unwrap();
-        }
-        let active = |this: &super::AppWindow| this.link_handlers.borrow().iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
-        let main = std::fs::read_to_string(super::layout_path("main")).ok();
+        let folder = home.join("mods/example");
+        std::fs::write(folder.join("link.js"), "export function handleLink() {}").unwrap();
+        std::fs::write(folder.join("mod.json"), r#"{"place":"none","link_handlers":[{"kind":"file","pattern":"\\.png$"}]}"#).unwrap();
+        let mut external = layout;
+        external["gap"] = json!(8);
+        std::fs::write(&path, external.to_string()).unwrap();
 
-        // Installed handlers run on personal and shipped layouts, and neither file is written.
         view.update_in(cx, |this, window, cx| {
             this.sync_folders(window, cx);
-            assert_eq!(active(this), ["other", "viewer"]);
-            this.load_layout("main");
-            this.refresh_link_handlers();
-            assert_eq!(active(this), ["other", "viewer"]);
-            this.load_layout("test");
-            this.sync(window, cx);
+            assert!(this.chrome.link_handlers.is_empty());
+            assert!(!this.seen.contains("links:example"));
         });
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), layout.to_string());
-        assert_eq!(std::fs::read_to_string(super::layout_path("main")).ok(), main);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), external.to_string());
+        let seen = home.join("seen.json");
+        assert!(!std::fs::read_to_string(&seen).unwrap_or_default().contains("links:example"));
 
-        // The layout's own list orders them and turns one off.
-        let mut listed = layout.clone();
-        listed["link_handlers"] = json!(["viewer", "!other"]);
-        std::fs::write(&path, listed.to_string()).unwrap();
+        // The same loaded layout would save now, but an ordinary sync must not retry.
+        let original = json!({ "id": "root", "type": "row", "children": [] });
+        std::fs::write(&path, original.to_string()).unwrap();
+        view.update_in(cx, |this, window, cx| this.sync(window, cx));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original.to_string());
+
+        // Installing a different handler gets a first attempt without retrying the first.
+        let new_handler = home.join("mods/new-link");
+        std::fs::create_dir(&new_handler).unwrap();
+        std::fs::copy(folder.join("link.js"), new_handler.join("link.js")).unwrap();
+        std::fs::copy(folder.join("mod.json"), new_handler.join("mod.json")).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            this.sync(window, cx);
+            assert!(this.seen.contains("links:new-link"));
+            assert!(!this.seen.contains("links:example"));
+        });
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["link_handlers"], json!(["new-link"]));
+
+        std::fs::write(&path, external.to_string()).unwrap();
+        view.update_in(cx, |this, window, cx| this.check_layout_file(window, cx));
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["gap"], 8);
+        assert_eq!(saved["link_handlers"], json!(["example"]));
+        assert!(std::fs::read_to_string(&seen).unwrap().contains("links:example"));
+
+        // Even with an unwritable seen marker, a removal must stick in this session.
+        std::fs::remove_file(&seen).unwrap();
+        std::fs::create_dir(&seen).unwrap();
+        let other = home.join("mods/other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::copy(folder.join("link.js"), other.join("link.js")).unwrap();
+        std::fs::copy(folder.join("mod.json"), other.join("mod.json")).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            assert!(this.seen.contains("links:other"));
+        });
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["link_handlers"], json!(["example", "other"]));
+        std::fs::write(&path, external.to_string()).unwrap();
+        view.update_in(cx, |this, window, cx| this.check_layout_file(window, cx));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), external.to_string());
+    }
+
+    #[test]
+    #[ignore = "fork: link handlers run on every layout"]
+    fn new_link_rules_enroll_after_the_layout_is_repaired() {
+        in_own_process("link_enrollment_waits_for_layout_repair");
+    }
+
+    #[gpui::test]
+    fn link_enrollment_waits_for_layout_repair(cx: &mut gpui::TestAppContext) {
+        if !running_alone("link_enrollment_waits_for_layout_repair") {
+            return;
+        }
+        let layout = serde_json::json!({ "id": "root", "type": "row", "children": [] });
+        let (view, cx) = open_window(cx, "existing", "", layout.clone());
+        let home = crate::mods::app_dir();
+        let path = home.join("layouts/test.json");
+        std::fs::write(&path, "{").unwrap();
+        let folder = home.join("mods/existing");
+        std::fs::write(folder.join("link.js"), r#"export function handleLink() { return "handled"; }"#).unwrap();
+        std::fs::write(folder.join("mod.json"), r#"{"place":"none","link_handlers":[{"kind":"url","pattern":"^https://example.com/"}]}"#).unwrap();
+
         view.update_in(cx, |this, window, cx| {
             this.check_layout_file(window, cx);
-            assert_eq!(active(this), ["viewer"]);
+            this.sync_folders(window, cx);
+            assert!(this.chrome.link_handlers.is_empty());
+            assert!(!this.seen.contains("links:existing"));
         });
 
-        // A file offered by Files goes through them; one no rule matches comes back at once.
-        let offer = |file: &std::path::Path, cx: &mut gpui::VisualTestContext| {
-            if file.is_absolute() { std::fs::write(file, "x").unwrap(); }
-            let (reply, answer) = async_channel::bounded(1);
-            let (file, cwd) = (file.to_str().unwrap().to_owned(), home.to_str().map(str::to_owned));
-            view.update_in(cx, |this, window, cx| this.offer_file("files".into(), file, None, cwd, reply, window, cx));
-            cx.run_until_parked();
-            answer.try_recv().unwrap()
-        };
-        assert_eq!(offer(&home.join("note.md"), cx), Ok(true));
-        assert_eq!(offer(&home.join("note.txt"), cx), Ok(false));
-        assert!(offer(std::path::Path::new("note.md"), cx).unwrap_err().contains("absolute path"));
-        // An answer other than "handled" or "pass" fails the handler, which ends the offer.
-        assert_eq!(offer(&home.join("odd.md"), cx), Ok(true));
-        view.update(cx, |this, _| {
-            assert!(this.link_errors["viewer"].contains(r#"handleLink returned "nope"; expected "handled" or "pass""#), "{:?}", this.link_errors);
+        std::fs::write(&path, layout.to_string()).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.check_layout_file(window, cx);
+            this.sync_folders(window, cx);
         });
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), listed.to_string());
+        let saved: super::Node = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(saved.link_handlers, ["existing"]);
     }
 
     #[test]

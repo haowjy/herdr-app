@@ -210,8 +210,7 @@ a space picker) and `win98` ("Herdr 98", a desktop in the `win98` mod).
 Add a layout by writing a new file. The Files panel supports Windows folder paths with spaces,
 parentheses and apostrophes, and preserves Unicode file and folder names
 (including Chinese). Directory links expand as folders; their contents load
-only when expanded. A click on a file previews it unless a link handler takes it
-(see Terminal link handlers). For either panel, put `bare` in the layout block's
+only when expanded. For either panel, put `bare` in the layout block's
 `content.props`. For example,
 `"content": { "mod": "files", "props": { "bare": true } }` drops the
 panel's border, rounded corners and background so the layout's surface
@@ -338,11 +337,9 @@ Properties any node can have:
   right-clicks (including Shift+right-click). Omit it for the shipped `menu`;
   an unknown mod logs a warning and falls back to `menu`. Clone a shipped
   layout before changing this field. Other menus are unchanged.
-- Root only: `"link_handlers": ["my-browser", "my-viewer"]` orders the mods
-  that handle Ctrl-clicks (Cmd-clicks on macOS) in terminals and file clicks
-  in Files. Installed link handlers it doesn't name run after them, in name
-  order; `"!my-viewer"` turns one off on this layout. Clone a shipped layout
-  to change its order.
+- Root only: `"link_handlers": ["my-browser", "my-viewer"]` chooses which mods
+  handle Ctrl-clicks (Cmd-clicks on macOS) in terminals, in order. Clone a
+  shipped layout before adding link handlers.
 - Root only: `"toast": "my-toast"` chooses the mod that shows notifications
   (Herdr's own and every `notify()`), in place of the shipped `toast`; an
   unknown mod logs a warning and falls back to `toast`. It gets the same
@@ -1138,39 +1135,6 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   ("Recent" is reserved). `words` is an optional string of search terms.
   Malformed entries and duplicate command and argument pairs are skipped.
 
-- `"menus"` in `mod.json` adds rows to the shipped menus each time one opens,
-  after Herdr's own rows and below a line. `menu` is `"new"` (the tab bar's +
-  menu), or `"pane"`, `"tab"` or `"space"` (the right-click menus of the shipped
-  `menu` mod and the default sidebar). `icon` is an optional SVG path such as
-  `"mods/<name>/icon.svg"`. A row with a `command` runs it with `args`, checked
-  like a palette entry. A row without one opens this mod as an overlay, sized by
-  its `mod.json` `"overlay"` (a dialog unless that says otherwise), with
-  `props()` = `{menu, target, args, overlay}`: `args` is the row's optional
-  `args` object (`{}` if absent), so a mod with several rows can tell which one
-  was picked. `target` is what was right-clicked, as the shipped menu gets it
-  (`{pane, terminal}`, `{id, space}` for a tab, `{id}` for a space), or
-  `{space, folder}` for the + menu (the active space and the focused pane's
-  folder). For example:
-
-  ```json
-  {
-    "place": "none",
-    "overlay": { "kind": "dialog", "width": 460, "height": 280 },
-    "menus": [
-      { "menu": "new", "title": "New checkout…", "icon": "mods/my-checkout/icon.svg" },
-      { "menu": "space", "title": "New checkout…", "args": { "from": "space" } },
-      { "menu": "tab", "title": "Open the palette", "command": "app.palette" }
-    ]
-  }
-  ```
-
-  Malformed rows are skipped without a warning: an unknown `menu`, a missing
-  or blank `title`, a blank `icon`, `args` that isn't an object, a command that
-  isn't an app command with its required arguments or this mod's own
-  `<mod>.<command>`, `mod.open` of a mod that isn't there, or a row without a
-  command in a mod without `main.js`. If a row doesn't show,
-  check it against these. A mod can't remove or reorder Herdr's rows.
-
 - The first time Herdr sees a folder, it docks one copy per `mod.json` into
   the shown layout (`"none"`: only where a layout or another mod puts it).
   After that, the layouts decide. Saving any file reloads every copy in place
@@ -1219,18 +1183,12 @@ recognized paths that are missing or remote. Rules use Rust regex search.
 File rules match decoded `file:` paths, and URL rules match the full URI.
 Each mod gets the link kind from its first matching rule. Plain paths use the
 native diagnostic suffix fallback. Bare filenames and backslash paths are skipped.
-Every installed mod with link rules handles links on every layout, the
-shipped ones included; Herdr writes nothing into the layout for it. A layout's
-root `link_handlers` puts the mods it names first, in its order, and
-`"!name"` there turns a mod off on that layout. Earlier versions wrote each
-new handler into a personal layout's list, so deleting it from the list
-turned it off; now a handler deleted from the list comes back until the list
-says `"!name"`.
+The first time a mod has link rules on a personal layout, Herdr adds it to
+that layout. Edit `link_handlers` to reorder or remove it.
 
 Export `handleLink(click)` from `link.js` (it can be async). It receives
 `{link, source}` and can import the usual functions from `"herdr"`. The source
-names the clicked terminal and its machine, cwd, pane, tab and space, with
-`mod` null.
+names the clicked terminal and its machine, cwd, pane, tab and space.
 `link.raw` keeps the original text or the OSC 8 destination. `link.path` is
 null for remote, unresolved or non-UTF-8 paths. Plain paths can carry a
 `:line` or `:line:column` suffix, exposed as optional 1-based `link.line` and
@@ -1248,16 +1206,6 @@ If all pass, a local terminal uses the usual opener target. A matched file
 from a remote terminal has no opener target. A handler has 30 seconds to
 answer. A load or handler error stops the click, shows a toast and appears in
 `herdr-app status`.
-
-A click on a file in the Files panel goes to the same handlers first, through
-`offerFile(path, {on, cwd})` from `"herdr"`: Herdr resolves the absolute path
-as it would a clicked terminal path on that machine (a WSL guest path stays a
-Linux path), and the source has `terminal: null`, `mod: "files"`, the panel's
-machine and folder, and the focused pane, tab and space. The panel previews
-the file only when every handler passes or none matches. Check
-`source.terminal` before using it. A mod of your own can offer files the same
-way: `offerFile` resolves true when a handler took the file or failed (Herdr
-has shown the error), and rejects only when the path isn't absolute.
 
 ### Check before you finish
 
@@ -1512,8 +1460,6 @@ All of it is in `herdr.d.ts`. In short:
   `writeTextFile(path, text, expected)` (here only), and
   `watchFolder(dir)` (here only; poll a remote space's folder): resolves with the changed paths the next time anything
   under `dir` changes. In WSL, use Linux paths for guest files and watch results.
-  `offerFile(path, { on, cwd })` hands a file to the link handlers first
-  (see Terminal link handlers); open it yourself when it resolves false.
   `appHome()` stays on Windows.
   On Linux, Git-ignored directories and Git objects are skipped,
   and trees above 4096 non-ignored directories reject the watch; use a timer fallback.
@@ -1542,9 +1488,6 @@ All of it is in `herdr.d.ts`. In short:
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
 `import * as fs from "fs/promises"` (read in home, write under `~/.config/herdr-app`).
-`fs.stat(path)` gives `size`, `mtimeMs`, `isFile()`, `isDirectory()` without reading the file;
-`fs.readFile(path, { position, length })` reads a byte range as bytes, e.g. a large file's first 64 KiB;
-with `encoding: "utf8"` the range itself must be valid UTF-8, and one that cuts a character rejects.
 
 ## herdr-core (`hc`)
 

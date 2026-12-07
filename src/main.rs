@@ -144,7 +144,7 @@ fn main() {
         None if control::raise_running() => return,
         None => {}
         Some("-h" | "--help" | "help") => return print!("{HELP}"),
-        Some("--skill") => return print!("{}", include_str!("SKILL.md")),
+        Some("--skill") => return print!("{}", concat!(include_str!("SKILL.md"), include_str!("SKILL.fork.md"))),
         Some("-V" | "--version" | "version") => return println!("herdr-app {}", env!("CARGO_PKG_VERSION")),
         Some(other) => {
             eprint!("herdr-app: unknown argument {other:?}\n\n{HELP}");

@@ -134,7 +134,7 @@ struct StubState {
 /// JS -> host binding path without spawning real processes or touching disk;
 /// production `src/mods.rs` handlers are tested separately by unit tests.
 fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
-    let declarations = include_str!("../defaults/herdr.d.ts");
+    let declarations = concat!(include_str!("../defaults/herdr.d.ts"), include_str!("../defaults/herdr.fork.d.ts"));
     let program = json!({
         "key": "pi",
         "name": "Pi",
@@ -435,7 +435,7 @@ fn parse_events(tree: &str) -> BTreeSet<String> {
 }
 
 fn declared_herdr_functions() -> BTreeSet<String> {
-    let dts = include_str!("../defaults/herdr.d.ts");
+    let dts = concat!(include_str!("../defaults/herdr.d.ts"), include_str!("../defaults/herdr.fork.d.ts"));
     let mut names = BTreeSet::new();
     for line in dts.lines() {
         let trimmed = line.trim();
