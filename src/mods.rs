@@ -553,6 +553,8 @@ pub enum Request {
     /// The app icon's badge (the Dock on macOS); `None` clears it.
     SetBadge(Option<String>),
     Refresh,
+    /// `offerFile` from mod `from`: whether a link handler took the file.
+    OfferFile { from: String, path: String, on: Option<String>, cwd: Option<String>, reply: async_channel::Sender<Result<bool, String>> },
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
@@ -1498,6 +1500,18 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let list: Vec<Value> = crate::settings::themes().into_iter().map(|(name, colors)| json!({ "light": crate::settings::theme_is_light(&name), "name": name, "colors": colors })).collect();
             Ok(to_host(&Value::Array(list)))
         })
+        .async_function("offerFile", {
+            let from = inst.name.clone();
+            move |a| {
+                let path = a.string(0)?.to_owned();
+                let (reply, answer) = async_channel::bounded(1);
+                request(Request::OfferFile { from: from.clone(), path, on: opt_str(a.get(1), "on"), cwd: opt_str(a.get(1), "cwd"), reply });
+                Ok(async move {
+                    let handled = answer.recv().await.map_err(|_| HostError::new("no window to offer the file to"))?;
+                    handled.map(HostValue::Bool).map_err(HostError::new)
+                })
+            }
+        })
         .function("playSound", |a| {
             crate::sound::play(a.string(0)?);
             Ok(HostValue::Null)
@@ -1747,26 +1761,45 @@ fn mod_store_path(home: &Path, inst: &Instance) -> PathBuf {
     home.join("data").join(&inst.name).join(file)
 }
 
-pub fn handle_link(
+/// Where Herdr offers something to mods: each mod's `module` exports `export`,
+/// which answers `"handled"` or `"pass"`.
+#[derive(Clone, Copy)]
+pub struct Handler {
+    pub module: &'static str,
+    pub export: &'static str,
+}
+
+pub const LINK_HANDLER: Handler = Handler { module: "link.js", export: "handleLink" };
+
+/// Calls mod `name`'s `handler` with `payload` whether or not the mod is on
+/// screen: true when it handled it, false when it passed.
+pub fn call_handler(
+    handler: Handler,
     name: &str,
     dir: &Path,
-    click: &Value,
+    payload: &Value,
     window: &mut gpui::Window,
     cx: &mut App,
-) -> impl std::future::Future<Output = anyhow::Result<String>> + use<> {
+) -> impl std::future::Future<Output = anyhow::Result<bool>> + use<> {
     use std::{future::{Future, poll_fn}, pin::pin, task::Poll};
+    let Handler { module, export } = handler;
     let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
-    let call = herdr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
+    let call = herdr_shell::ShellRuntime::call_module(dir, module, export, payload, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     async move {
         let mut call = pin!(call);
         let mut timeout = pin!(timeout);
-        poll_fn(|cx| {
+        let answer = poll_fn(|cx| {
             if let Poll::Ready(result) = call.as_mut().poll(cx) {
                 return Poll::Ready(result);
             }
-            timeout.as_mut().poll(cx).map(|()| Err(anyhow::anyhow!("The link handler did not answer within 30 seconds.")))
-        }).await
+            timeout.as_mut().poll(cx).map(|()| Err(anyhow::anyhow!("{export} did not answer within 30 seconds.")))
+        }).await?;
+        match answer.as_str() {
+            "handled" => Ok(true),
+            "pass" => Ok(false),
+            _ => anyhow::bail!("{export} returned {answer:?}; expected \"handled\" or \"pass\""),
+        }
     }
 }
 

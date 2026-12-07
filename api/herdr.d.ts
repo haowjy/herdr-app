@@ -48,6 +48,14 @@ export function pickFolder(options?: { prompt?: string }): Promise<string | null
  *  (default false). */
 export function pickFiles(options?: { prompt?: string; multiple?: boolean }): Promise<string[] | null>;
 
+/** Offers a file to the layout's link handlers as if its path were Ctrl/Cmd-clicked in a
+ *  terminal on machine `on` (null or omitted: this one, or its WSL guest). `path` must be
+ *  absolute there. Handlers get `source.terminal` null, `source.mod` this mod's name, `machine`
+ *  and `cwd` from the options, and the focused pane, tab and space.
+ *  Resolves true when a handler took it or failed (Herdr shows the error as for terminal links),
+ *  false when the caller should open it itself. Rejects when the path isn't absolute. */
+export function offerFile(path: string, options?: { on?: string | null; cwd?: string | null }): Promise<boolean>;
+
 /** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or an MP3
  *  file (absolute, or relative to ~/.config/herdr-app). */
 export function playSound(sound: string): null;
@@ -306,7 +314,8 @@ export function focused(): ({ space: string; tab: string; pane: string | null; t
  *  Root `terminal_menu?: string` chooses a terminal right-click menu mod (default: "menu").
  *  Unknown names warn and fall back to "menu". This replaces the menu, not its items.
  *  Opens a pointer popup with mod.json overlay width/height (default 220×260).
- *  Root `link_handlers?: string[]` selects terminal link mods in order.
+ *  Root `link_handlers?: string[]` orders link handler mods; unlisted installed ones follow
+ *  in name order, and `"!name"` turns one off.
  *  Root `options` declares options for Settings > Look in file order.
  *  A tab block's `content.pane.corners` takes `{ radii: [number, number, number, number], outside: string }`.
  *  The outside color must match the tab block's opaque solid background. */

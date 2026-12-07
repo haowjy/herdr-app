@@ -356,6 +356,38 @@ impl TryFrom<RuleSpec> for Rule {
 
 pub type Handlers = Vec<(String, std::rc::Rc<[Rule]>)>;
 
+/// The handlers a layout runs: the ones its `link_handlers` names, in that
+/// order, then every other installed one in name order. `"!name"` turns one off.
+pub fn active<'a>(listed: &[String], installed: impl IntoIterator<Item = (&'a String, &'a std::rc::Rc<[Rule]>)>) -> Handlers {
+    let mut installed: Vec<_> = installed.into_iter().filter(|(_, rules)| !rules.is_empty()).collect();
+    installed.sort_by_key(|(id, _)| *id);
+    let off = |id: &str| listed.iter().any(|l| l.strip_prefix('!') == Some(id));
+    let named = listed.iter().filter_map(|l| installed.iter().find(|(id, _)| *id == l));
+    let rest = installed.iter().filter(|(id, _)| !listed.contains(id));
+    let mut out: Handlers = Vec::new();
+    for (id, rules) in named.chain(rest) {
+        if !off(id) && !out.iter().any(|(o, _)| o == *id) {
+            out.push(((*id).clone(), (*rules).clone()));
+        }
+    }
+    out
+}
+
+/// A file a mod offers (the Files panel), resolved as if its path were
+/// clicked in a terminal on the same machine. The path must be absolute where
+/// it lives: here, in the WSL guest, or on a remote machine of either OS.
+/// WSL checks spawn processes: call this off the UI thread.
+pub fn resolve_offered(path: &str, remote: bool) -> Result<Resolved, String> {
+    let guest = !remote && crate::wsl::active().is_some();
+    let b = path.as_bytes();
+    let windows = path.starts_with(r"\\") || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'));
+    let absolute = Path::new(path).is_absolute() || ((guest || remote) && path.starts_with('/')) || (remote && windows);
+    if !absolute {
+        return Err(format!("offerFile needs an absolute path, got {path:?}"));
+    }
+    Ok(resolve(path, None, remote))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Click {
     /// Each mod receives the link view selected by its first matching rule.
@@ -448,14 +480,11 @@ pub async fn dispatch<T, F>(
     mut call: impl FnMut(&str, T) -> F,
 ) -> Result<bool, (String, String)>
 where
-    F: std::future::Future<Output = Result<String, String>>,
+    F: std::future::Future<Output = Result<bool, String>>,
 {
     for (name, entry) in handlers {
-        let result = call(&name, entry).await.map_err(|error| (name.clone(), error))?;
-        match result.as_str() {
-            "handled" => return Ok(true),
-            "pass" => {}
-            _ => return Err((name, format!("handleLink returned {result:?}; expected \"handled\" or \"pass\""))),
+        if call(&name, entry).await.map_err(|error| (name.clone(), error))? {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -842,21 +871,59 @@ mod tests {
     }
 
     #[test]
+    fn a_layout_orders_the_handlers_it_names_and_runs_the_rest_after_them() {
+        let png = rules(json!([{"kind": "file", "pattern": "\\.png$"}]));
+        let installed: Vec<(String, std::rc::Rc<[Rule]>)> =
+            ["gamma", "plain", "alpha", "beta"].map(|id| (id.to_owned(), if id == "plain" { rules(json!([])) } else { png.clone() })).into();
+        let names = |listed: &[&str]| -> Vec<String> {
+            let listed: Vec<String> = listed.iter().map(|l| (*l).to_owned()).collect();
+            active(&listed, installed.iter().map(|(id, r)| (id, r))).into_iter().map(|(id, _)| id).collect()
+        };
+        assert_eq!(names(&[]), ["alpha", "beta", "gamma"]);
+        assert_eq!(names(&["gamma", "missing", "plain", "gamma"]), ["gamma", "alpha", "beta"]);
+        assert_eq!(names(&["!alpha", "gamma"]), ["gamma", "beta"]);
+        assert_eq!(names(&["alpha", "!alpha"]), ["beta", "gamma"]);
+    }
+
+    #[test]
+    fn an_offered_file_resolves_like_a_clicked_path_once_absolute_where_it_lives() {
+        let dir = std::env::temp_dir().join(format!("herdr-offer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note.md");
+        std::fs::write(&file, "x").unwrap();
+        let file = file.to_str().unwrap().to_owned();
+        let handlers: Handlers = vec![
+            ("url".into(), rules(json!([{"kind": "url", "pattern": "."}]))),
+            ("md".into(), rules(json!([{"kind": "file", "pattern": "\\.md$"}]))),
+        ];
+        let offer = |path: &str, remote: bool| resolve_offered(path, remote).map(|r| r.click(&handlers).map(|c| c.handlers).unwrap_or_default());
+        assert_eq!(offer(&file, false).unwrap(), [("md".to_owned(), json!({"kind": "file", "raw": file, "path": file}))]);
+        assert_eq!(offer(&file, true).unwrap()[0].1["path"], Value::Null);
+        assert_eq!(offer(&format!("{file}.gone.md"), false).unwrap()[0].1["path"], Value::Null);
+        assert!(offer(&format!("{file}.txt"), false).unwrap().is_empty());
+        // Another machine's absolute paths, whatever this one's OS.
+        assert_eq!(offer("C:/Users/me/note.md", true).unwrap()[0].0, "md");
+        assert_eq!(offer("/home/me/note.md", true).unwrap()[0].0, "md");
+        assert!(offer("note.md", false).is_err());
+        assert!(offer("docs/note.md", true).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn dispatch_keeps_passing_in_order_and_stops_on_handled_or_error() {
         use std::{future::{Future, ready}, pin::pin, task::{Context, Poll, Waker}};
 
         for (second, expected, calls) in [
-            (Ok("pass"), Ok(false), 3),
-            (Ok("handled"), Ok(true), 2),
-            (Ok("invalid"), Err(("second".to_owned(), "handleLink returned \"invalid\"; expected \"handled\" or \"pass\"".into())), 2),
+            (Ok(false), Ok(false), 3),
+            (Ok(true), Ok(true), 2),
             (Err("tunnel failed"), Err(("second".to_owned(), "tunnel failed".into())), 2),
         ] {
             let mut visited = Vec::new();
-            let handlers = [("first".into(), Ok("pass")), ("second".into(), second), ("third".into(), Ok("pass"))];
+            let handlers = [("first".into(), Ok(false)), ("second".into(), second), ("third".into(), Ok(false))];
             {
                 let mut future = pin!(dispatch(handlers, |name, result| {
                     visited.push(name.to_owned());
-                    ready(result.map(str::to_owned).map_err(str::to_owned))
+                    ready(result.map_err(str::to_owned))
                 }));
                 assert_eq!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(expected));
             }
