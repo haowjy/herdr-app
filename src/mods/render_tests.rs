@@ -1366,8 +1366,9 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
 #[gpui::test]
 fn menus_list_the_rows_mods_declare_after_their_own(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
-    // A mod can't import another's files, so both menus carry the same reader.
+    // A mod can't import another's files, so each menu carries the same reader.
     assert_eq!(include_str!("../../defaults/mods/menu/rows.js"), include_str!("../../defaults/mods/new-menu/rows.js"));
+    assert_eq!(include_str!("../../defaults/mods/menu/rows.js"), include_str!("../../defaults/mods/sheet-side/rows.js"));
     let staged = Staged::new();
     let home = staged.0.join("login-home");
     std::fs::create_dir(&home).unwrap();
@@ -1376,6 +1377,7 @@ fn menus_list_the_rows_mods_declare_after_their_own(cx: &mut TestAppContext) {
         ("mods/menu", json!({"tab":"pane","target":{"pane":"p1","terminal":"t1"}}), "Close pane"),
         ("mods/menu", json!({"tab":"tab","target":{"id":"tab1","space":"s1"}}), "Close"),
         ("mods/menu", json!({"tab":"space","target":{"id":"s1"}}), "Close"),
+        ("mods/sheet-side", json!({"menu":"space","space":"s1"}), "Close"),
     ];
     let render = |cx: &mut TestAppContext, entry: &str, patch: &Value| {
         let mut p = props();
@@ -1418,11 +1420,13 @@ fn menus_list_the_rows_mods_declare_after_their_own(cx: &mut TestAppContext) {
         {"menu":"space","title":"Probe missing mod","command":"mod.open","args":{"name":"gone"}},
         {"menu":"pane","title":"Probe other mod's command","command":"menu.go"},
         {"menu":"global","title":"Probe unknown menu"},
-        {"menu":"new","title":"   "}
+        {"menu":"new","title":"   "},
+        {"menu":"new","title":"Probe blank icon","icon":" "},
+        {"menu":"new","title":"Probe overlay args not an object","args":"x"}
     ]}"#).unwrap();
     for &(entry, ref patch, last) in &cases {
         let tree = render(cx, entry, patch);
-        let menu = patch.get("tab").and_then(Value::as_str).unwrap_or("new");
+        let menu = patch.get("tab").or(patch.get("menu")).and_then(Value::as_str).unwrap_or("new");
         let row = format!("Probe {menu}");
         let at = |label: &str| tree.rfind(label).unwrap_or_else(|| panic!("{entry} {menu}: {label} missing: {tree}"));
         assert!(at(last) < at(&row), "{entry} {menu}: the mod's row follows Herdr's: {tree}");

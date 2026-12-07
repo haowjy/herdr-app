@@ -1,6 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
+import { modRows, runRow } from "./rows.js";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
@@ -59,6 +60,7 @@ export class SidebarMenu {
     this.options = options;
     this.at = 0;
     this.colors = false;
+    this.added = [];
     this.focus = cx.focus_handle();
     this.focus.focus();
     if (options.menu !== "space") {
@@ -68,6 +70,10 @@ export class SidebarMenu {
       });
       return;
     }
+    cx.spawn(async cx => {
+      this.added = await modRows("space");
+      if (this.added.length) cx.notify();
+    });
     const space = spaces().find(s => s.id === options.space);
     const cwd = space && place(space, panes());
     if (!cwd) return;
@@ -127,6 +133,9 @@ export class SidebarMenu {
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
       { ...command("Close", "x", "space.close"), separated: true },
+      // Rows other mods add with `menus` in their mod.json.
+      ...this.added.map((r, i) => ({ label: r.title, svg: r.icon ?? "mods/workspace-chrome/plus.svg", separated: i === 0,
+        action: () => { closeOverlay(props().overlay); runRow(r, "space", { id }); } })),
     ];
   }
 
@@ -169,7 +178,7 @@ export class SidebarMenu {
             item.action();
             cx.notify();
           })
-          .child(icon(item.icon, 14).text_color(t.muted))
+          .child((item.svg ? svg(item.svg).size(14).flex_none() : icon(item.icon, 14)).text_color(t.muted))
           .child(div().flex_1().truncate().child(item.label))
           .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.hint)))
           .when(item.checked, el => el.child(icon("check", 14)))

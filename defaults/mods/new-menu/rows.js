@@ -1,6 +1,6 @@
 // Rows other mods add to Herdr's menus with `menus` in their mod.json.
-// mods/menu and mods/new-menu each carry this same file: a mod can't import
-// another mod's files.
+// mods/menu, mods/new-menu and mods/sheet-side each carry this same file: a
+// mod can't import another mod's files.
 
 import { exists, readdir, readFile } from "fs/promises";
 import { appHome, commands, openOverlay, run } from "herdr";
@@ -63,12 +63,14 @@ export async function modRows(menu) {
     if (!isObject(manifest) || !Array.isArray(manifest.menus)) continue;
     for (const p of manifest.menus) {
       if (!isObject(p) || p.menu !== menu || typeof p.title !== "string" || !p.title.trim()) continue;
-      if (p.icon != null && typeof p.icon !== "string") continue;
+      if (p.icon != null && (typeof p.icon !== "string" || !p.icon.trim())) continue;
       const row = { mod, title: p.title, icon: p.icon ?? null };
       if (p.command === undefined) {
-        // No command: the row opens this mod, sized by its own `overlay`.
-        if (!await hasView(dir, mod)) continue;
-        rows.push({ ...row, overlay: isObject(manifest.overlay) ? manifest.overlay : {} });
+        // No command: the row opens this mod, sized by its own `overlay`, and
+        // hands it `args` so a mod with several rows can tell them apart.
+        const args = p.args ?? {};
+        if (!isObject(args) || !await hasView(dir, mod)) continue;
+        rows.push({ ...row, args, overlay: isObject(manifest.overlay) ? manifest.overlay : {} });
         continue;
       }
       if (typeof p.command !== "string") continue;
@@ -84,5 +86,5 @@ export async function modRows(menu) {
 // Runs a row picked in `menu` for `target` (what was right-clicked).
 export function runRow(row, menu, target) {
   if (row.command) run(row.command, row.args);
-  else openOverlay({ kind: "dialog", ...row.overlay, mod: row.mod, props: { menu, target } });
+  else openOverlay({ kind: "dialog", ...row.overlay, mod: row.mod, props: { menu, target, args: row.args } });
 }
