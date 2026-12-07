@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+mod blocks;
 mod option_sets;
+pub use blocks::{Added, ModBlock, reapply_blocks};
 pub(crate) use option_sets::Projection;
 
 /// What a block shows.
@@ -593,6 +595,10 @@ pub struct Node {
     /// colors with alpha show the desktop through frosted glass.
     #[serde(default, skip_serializing_if = "is_false")]
     pub window_blur: bool,
+    /// Set on a block a mod's `blocks` added to the shown tree (`with_blocks`):
+    /// mods see it in `layout()`, and it never reaches a layout file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<Added>,
 }
 
 impl Serialize for Node {
@@ -655,6 +661,7 @@ impl Node {
             toast: None,
             window_drag: false,
             window_blur: false,
+            added: None,
         }
     }
 
