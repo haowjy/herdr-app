@@ -6,3 +6,7 @@
   (`offerFile`). A layout's root `link_handlers` array orders them, and
   `"!name"` turns one off; nothing is written into the layout.
 - A `menus` list in `mod.json` adds rows to the tab bar's + menu.
+- A `blocks` list in `mod.json` adds the mod's blocks to every layout that has
+  the target node, shipped ones included; they are never written into a layout
+  file, and their ids become `<mod>:<id>`.
+- Mods' `fs/promises` has `stat` and ranged `readFile` (`{ position, length }`).
