@@ -2426,6 +2426,16 @@ impl AppWindow {
     /// taken (or a handler failed), or why the offer itself was wrong.
     fn offer_file(&mut self, from: String, path: String, on: Option<String>, cwd: Option<String>, reply: async_channel::Sender<Result<bool, String>>, window: &mut Window, cx: &mut Context<Self>) {
         let remote = on.is_some();
+        // Taken at click time: focus can move while the path resolves.
+        let source = json!({
+            "terminal": null,
+            "mod": from,
+            "machine": on,
+            "cwd": cwd,
+            "pane": self.model.focused_pane(),
+            "tab": self.model.active_tab().map(|t| &t.id),
+            "space": self.model.active_space().map(|s| &s.id),
+        });
         cx.spawn_in(window, async move |this, cx| {
             let resolved = cx.background_executor().spawn(async move { crate::links::resolve_offered(&path, remote) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -2438,15 +2448,6 @@ impl AppWindow {
                     let _ = reply.try_send(Ok(false));
                     return;
                 }
-                let source = json!({
-                    "terminal": null,
-                    "mod": from,
-                    "machine": on,
-                    "cwd": cwd,
-                    "pane": this.model.focused_pane(),
-                    "tab": this.model.active_tab().map(|t| &t.id),
-                    "space": this.model.active_space().map(|s| &s.id),
-                });
                 this.offer_link(handlers, source, move |taken| { let _ = reply.try_send(Ok(taken)); }, window, cx);
             });
         }).detach();
