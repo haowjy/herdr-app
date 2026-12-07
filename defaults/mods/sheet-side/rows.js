@@ -1,0 +1,90 @@
+// Rows other mods add to Herdr's menus with `menus` in their mod.json.
+// mods/menu, mods/new-menu and mods/sheet-side each carry this same file: a
+// mod can't import another mod's files.
+
+import { exists, readdir, readFile } from "fs/promises";
+import { appHome, commands, openOverlay, run } from "herdr";
+
+const MENUS = new Set(["new", "pane", "tab", "space"]);
+const TARGET_ARGS = new Set(["id", "pane", "space", "terminal", "target"]);
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+async function hasView(dir, mod) {
+  try {
+    return await exists(`${dir}/${mod}/main.js`);
+  } catch {
+    return false;
+  }
+}
+
+// The shape the command palette accepts: an app command with its required
+// arguments, or this mod's own `<mod>.<command>` with none. The command still
+// checks its arguments and live targets when it runs.
+function runnable(p, mod, known) {
+  const args = p.args ?? {};
+  if (!isObject(args)) return null;
+  const c = known.get(p.command);
+  if (c) {
+    const names = c.args.map((a) => a.name);
+    for (const [k, v] of Object.entries(args)) {
+      if (!names.includes(k) || (TARGET_ARGS.has(k) && v != null && typeof v !== "string")) return null;
+    }
+    for (const { name, required } of c.args) {
+      if (!required || (name === "name" && p.command.endsWith(".rename") && args.name == null)) continue;
+      if (args[name] == null || (typeof args[name] === "string" && !args[name].trim())) return null;
+    }
+  } else {
+    const at = p.command.indexOf(".");
+    if (at < 1 || p.command.slice(0, at) !== mod || !p.command.slice(at + 1).trim() || Object.keys(args).length) return null;
+  }
+  return args;
+}
+
+// The rows for `menu` ("new", "pane", "tab" or "space"), by mod name. A row
+// that can't run is skipped.
+export async function modRows(menu) {
+  if (!MENUS.has(menu)) return [];
+  const dir = `${appHome()}/mods`;
+  let names;
+  try {
+    names = (await readdir(dir)).filter((n) => !n.startsWith(".")).sort();
+  } catch {
+    return [];
+  }
+  const known = new Map(commands().map((c) => [c.name, c]));
+  const rows = [];
+  for (const mod of names) {
+    let manifest;
+    try {
+      manifest = JSON.parse(await readFile(`${dir}/${mod}/mod.json`, "utf8"));
+    } catch {
+      continue;
+    }
+    if (!isObject(manifest) || !Array.isArray(manifest.menus)) continue;
+    for (const p of manifest.menus) {
+      if (!isObject(p) || p.menu !== menu || typeof p.title !== "string" || !p.title.trim()) continue;
+      if (p.icon != null && (typeof p.icon !== "string" || !p.icon.trim())) continue;
+      const row = { mod, title: p.title, icon: p.icon ?? null };
+      if (p.command === undefined) {
+        // No command: the row opens this mod, sized by its own `overlay`, and
+        // hands it `args` so a mod with several rows can tell them apart.
+        const args = p.args ?? {};
+        if (!isObject(args) || !await hasView(dir, mod)) continue;
+        rows.push({ ...row, args, overlay: isObject(manifest.overlay) ? manifest.overlay : {} });
+        continue;
+      }
+      if (typeof p.command !== "string") continue;
+      const args = runnable(p, mod, known);
+      if (!args) continue;
+      if (p.command === "mod.open" && !(names.includes(args.name) && await hasView(dir, args.name))) continue;
+      rows.push({ ...row, command: p.command, args });
+    }
+  }
+  return rows;
+}
+
+// Runs a row picked in `menu` for `target` (what was right-clicked).
+export function runRow(row, menu, target) {
+  if (row.command) run(row.command, row.args);
+  else openOverlay({ kind: "dialog", ...row.overlay, mod: row.mod, props: { menu, target, args: row.args } });
+}

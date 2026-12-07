@@ -1365,6 +1365,77 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn menus_list_the_rows_mods_declare_after_their_own(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    // A mod can't import another's files, so each menu carries the same reader.
+    assert_eq!(include_str!("../../defaults/mods/menu/rows.js"), include_str!("../../defaults/mods/new-menu/rows.js"));
+    assert_eq!(include_str!("../../defaults/mods/menu/rows.js"), include_str!("../../defaults/mods/sheet-side/rows.js"));
+    let staged = Staged::new();
+    let home = staged.0.join("login-home");
+    std::fs::create_dir(&home).unwrap();
+    let cases = [
+        ("mods/new-menu", json!({}), "Open worktree"),
+        ("mods/menu", json!({"tab":"pane","target":{"pane":"p1","terminal":"t1"}}), "Close pane"),
+        ("mods/menu", json!({"tab":"tab","target":{"id":"tab1","space":"s1"}}), "Close"),
+        ("mods/menu", json!({"tab":"space","target":{"id":"s1"}}), "Close"),
+        ("mods/sheet-side", json!({"menu":"space","space":"s1"}), "Close"),
+    ];
+    let render = |cx: &mut TestAppContext, entry: &str, patch: &Value| {
+        let mut p = props();
+        p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        let mut values = fixture(true, p, updates("current", "current"));
+        values.insert("appHome".into(), json!(staged.0.to_string_lossy()));
+        let calls = Rc::new(RefCell::new(Calls::default()));
+        let policy = Policy::new()
+            .with_storage_path(staged.0.join("store-menus.json"))
+            .with_capabilities(capabilities_at(home.clone(), staged.0.clone(), true))
+            .with_host_module(module(values, calls.clone())).unwrap();
+        let window = cx.add_window(|_, _| Empty);
+        let mut session = window.update(cx, |_, window, cx| {
+            DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), staged.0.join(entry), policy, window, cx).unwrap()
+        }).unwrap();
+        cx.run_until_parked();
+        let tree = window.update(cx, |_, window, cx| {
+            let tree = session.describe(window, cx).unwrap();
+            window.remove_window();
+            tree
+        }).unwrap();
+        cx.run_until_parked();
+        assert!(calls.borrow().unexpected.is_empty(), "{:?}", calls.borrow().unexpected);
+        tree
+    };
+    for &(entry, ref patch, last) in &cases {
+        let tree = render(cx, entry, patch);
+        assert!(tree.contains(last) && !tree.contains("Probe"), "{entry} {patch}: {tree}");
+    }
+    let probe = staged.0.join("mods/probe");
+    std::fs::create_dir_all(&probe).unwrap();
+    std::fs::write(probe.join("main.js"), "export default () => null;").unwrap();
+    std::fs::write(probe.join("mod.json"), r#"{"place":"none","menus":[
+        {"menu":"new","title":"Probe new"},
+        {"menu":"pane","title":"Probe pane","command":"app.palette"},
+        {"menu":"tab","title":"Probe tab","command":"probe.go"},
+        {"menu":"space","title":"Probe space","command":"mod.open","args":{"name":"probe"}},
+        {"menu":"new","title":"Probe unknown command","command":"nothing.here"},
+        {"menu":"tab","title":"Probe missing argument","command":"mod.open"},
+        {"menu":"space","title":"Probe missing mod","command":"mod.open","args":{"name":"gone"}},
+        {"menu":"pane","title":"Probe other mod's command","command":"menu.go"},
+        {"menu":"global","title":"Probe unknown menu"},
+        {"menu":"new","title":"   "},
+        {"menu":"new","title":"Probe blank icon","icon":" "},
+        {"menu":"new","title":"Probe overlay args not an object","args":"x"}
+    ]}"#).unwrap();
+    for &(entry, ref patch, last) in &cases {
+        let tree = render(cx, entry, patch);
+        let menu = patch.get("tab").or(patch.get("menu")).and_then(Value::as_str).unwrap_or("new");
+        let row = format!("Probe {menu}");
+        let at = |label: &str| tree.rfind(label).unwrap_or_else(|| panic!("{entry} {menu}: {label} missing: {tree}"));
+        assert!(at(last) < at(&row), "{entry} {menu}: the mod's row follows Herdr's: {tree}");
+        assert_eq!(tree.matches("Probe").count(), 1, "{entry} {menu}: only its valid row shows: {tree}");
+    }
+}
+
+#[gpui::test]
 fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();

@@ -198,7 +198,8 @@ those files or the generated guide. The app rewrites them on start.
   and network access. `mod.json` declares link rules; installed handlers run
   on every layout, for terminal links and Files clicks (`offerFile`). A layout's
   root `link_handlers` array orders them, and `"!name"` turns one off. An optional
-  `palette` list in `mod.json` adds named actions to the command palette.
+  `palette` list in `mod.json` adds named actions to the command palette, and a
+  `menus` list adds rows to the + menu and the pane, tab and space menus.
   `"focusable": true` in `mod.json` lets `pane.go` move onto a copy; it receives
   `"focus"` from `nextCommand()` and focuses its own keyboard handle.
 - A mod's `watchFolder(dir)` promise has `cancel()`; cancel it when the folder
