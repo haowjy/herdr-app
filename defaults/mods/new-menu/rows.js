@@ -9,7 +9,7 @@ const MENUS = new Set(["new", "pane", "tab", "space", "files"]);
 const TARGET_ARGS = new Set(["id", "pane", "space", "terminal", "target"]);
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
-async function has(dir, mod, file) {
+export async function has(dir, mod, file) {
   try {
     return await exists(`${dir}/${mod}/${file}`);
   } catch {

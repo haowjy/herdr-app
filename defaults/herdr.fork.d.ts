@@ -17,6 +17,7 @@ export type AddedBlock = { mod: string; tab?: string; button?: { label: string; 
 /** Calls mod `mod`'s handler whether or not it is on screen: `"paste"` runs its paste.js
  *  `handlePaste(payload)`, `"row"` its row.js `handleRow(payload)`. Resolves false when it
  *  answered "pass", true for "handled", and for paste the absolute path it answered with (the
- *  file it made). A handler that fails or doesn't answer within 30 seconds shows a toast and
- *  resolves true. Rejects for an unknown handler name. Files and the menus call it for you. */
+ *  file it made). A handler that fails or doesn't answer in time (paste: 10 minutes, row: 30
+ *  seconds) shows a toast and resolves true. Rejects for an unknown handler name. Files and
+ *  the menus call it for you. */
 export function callHandler(mod: string, handler: "paste" | "row", payload: unknown): Promise<boolean | string>;

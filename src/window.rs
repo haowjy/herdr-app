@@ -9507,6 +9507,7 @@ export default class Fixture extends View {
     }
 
     include!("window/fork_tests.rs");
+    include!("window/fork_hooks_tests.rs");
     include!("window/layout_blocks_tests.rs");
 
     #[test]

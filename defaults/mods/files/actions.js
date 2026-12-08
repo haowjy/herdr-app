@@ -2,20 +2,28 @@
 // `"menu": "files"`) and paste (`"paste_handler": true` and paste.js).
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { callHandler, closeOverlay, openOverlay, props, theme } from "herdr";
-import { installed, modRows, runRow, shows } from "./rows.js";
+import { callHandler, closeOverlay, openOverlay, props, theme, watchFolder } from "herdr";
+import { has, installed, modRows, runRow, shows } from "./rows.js";
 
 const pasteKey = e => !e.is_held && (e.keystroke === "ctrl-v" || e.keystroke === "cmd-v" || e.keystroke === "ctrl-shift-v");
 
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
 
-// `files.pasteMods`: the mods that handle a paste into Files, in name order,
-// read on the first render and each click. Files takes the keyboard on a click
-// only while there is one.
-export function loadPasteMods(files, cx) {
-  files.pasteMods ??= [];
+// `files.pasteMods`: the mods that handle a paste into Files (`"paste_handler":
+// true` and a paste.js), in name order. Read once, then again only when
+// something under mods/ changes, so a click costs no disk reads. Files takes
+// the keyboard on a click only while there is one.
+export function watchPasteMods(files, cx) {
+  files.pasteMods = [];
   cx.spawn(async () => {
-    files.pasteMods = (await installed()).mods.filter(m => m.manifest?.paste_handler === true).map(m => m.name);
+    for (;;) {
+      const { dir, mods } = await installed();
+      const found = [];
+      for (const m of mods) if (m.manifest?.paste_handler === true && await has(dir, m.name, "paste.js")) found.push(m.name);
+      files.pasteMods = found;
+      // [] when the watch is cancelled: this Files copy closed.
+      if (!(await watchFolder(dir)).length) return;
+    }
   });
 }
 

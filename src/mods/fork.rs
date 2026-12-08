@@ -4,10 +4,11 @@
 use super::*;
 
 /// `paste.js` in a mod whose mod.json says `"paste_handler": true`: the Files
-/// panel's paste key, with `{dir, on}`.
-const PASTE_HANDLER: Handler = Handler { module: "paste.js", export: "handlePaste", answers_path: true };
+/// panel's paste key, with `{dir, on}`. As long as `exec` may run: saving a
+/// large or remote paste takes minutes.
+pub(crate) const PASTE_HANDLER: Handler = Handler { module: "paste.js", export: "handlePaste", answers_path: true, timeout: EXEC_MAX };
 /// `row.js` in a mod whose `menus` row says `"handler": true`: the row was picked.
-const ROW_HANDLER: Handler = Handler { module: "row.js", export: "handleRow", answers_path: false };
+pub(crate) const ROW_HANDLER: Handler = Handler { module: "row.js", export: "handleRow", answers_path: false, timeout: Duration::from_secs(30) };
 
 pub(super) fn functions(module: HostModule, inst: &Instance) -> HostModule {
     module.async_function("callHandler", |a| {

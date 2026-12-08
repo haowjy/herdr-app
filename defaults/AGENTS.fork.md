@@ -109,21 +109,23 @@ names (the root of the list, even with folders below it open), on machine
 (with a program you run with `exec`: a handler has no `cx`). Return `"pass"` to let
 the next mod try (mods go in name order), `"handled"`, or the absolute path
 of the file you saved: Files opens the folders down to it and highlights it.
-A handler that throws or takes over 30 seconds shows a toast and stops the
-paste. For example:
+A handler that throws or takes over 10 minutes shows a toast and stops the
+paste; give a long `exec` its own `timeout` (it defaults to 30 seconds).
+For example:
 
 ```js
 // paste.js
 import { exec } from "herdr";
 export async function handlePaste({ dir, on }) {
-  const r = await exec("python3", ["/path/to/save-clipboard.py", dir, on ?? ""]);
+  const r = await exec("python3", ["/path/to/save-clipboard.py", dir, on ?? ""], { timeout: 600000 });
   return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : "pass";
 }
 ```
 
 Files takes the keyboard on a click only while an installed mod declares a
-paste handler; otherwise a click in Files leaves the keyboard with the pane,
-as before. Terminal paste is unchanged: the paste key reaches Files only
+paste handler and has a `paste.js` (Files rereads this when `mods/`
+changes); otherwise a click in Files leaves the keyboard with the pane, as
+before. Terminal paste is unchanged: the paste key reaches Files only
 while Files has the keyboard.
 
 ### File metadata and byte ranges

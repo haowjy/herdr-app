@@ -2,7 +2,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, offerFile, theme, settings, window, props } from "herdr";
-import { RowsMenu, loadPasteMods, onKeyDown, openRows } from "./actions.js";
+import { RowsMenu, onKeyDown, openRows, watchPasteMods } from "./actions.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -291,7 +291,7 @@ export default class Files extends View {
 
   render(cx) {
     if (this.popup) return this.popup.render(cx);
-    if (!this.pasteMods) loadPasteMods(this, cx);
+    if (!this.pasteMods) watchPasteMods(this, cx);
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme();
@@ -299,7 +299,7 @@ export default class Files extends View {
     const bare = props()?.bare === true;
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .track_focus(this.focus).on_key_down((e, cx) => onKeyDown(this, e, cx))
-      .on_mouse_down("left", (_e, cx) => { if (this.pasteMods?.length) this.focus.focus(); loadPasteMods(this, cx); })
+      .on_mouse_down("left", () => { if (this.pasteMods.length) this.focus.focus(); })
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))

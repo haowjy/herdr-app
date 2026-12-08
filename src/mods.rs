@@ -1068,7 +1068,7 @@ pub fn from_host(v: &HostValue) -> Value {
 }
 
 pub const DECLARATIONS: &str = concat!(include_str!("../defaults/herdr.d.ts"), include_str!("../defaults/herdr.fork.d.ts"));
-mod fork;
+pub(crate) mod fork;
 
 fn strings(v: Option<&HostValue>) -> Vec<String> {
     v.and_then(HostValue::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()).unwrap_or_default()
@@ -1758,15 +1758,16 @@ fn mod_store_path(home: &Path, inst: &Instance) -> PathBuf {
 
 /// Where Herdr offers something to mods: each mod's `module` exports `export`,
 /// which answers `"handled"` or `"pass"`, or, where `answers_path`, the
-/// absolute path of what it made (handled).
+/// absolute path of what it made (handled), within `timeout`.
 #[derive(Clone, Copy)]
 pub struct Handler {
     pub module: &'static str,
     pub export: &'static str,
     pub answers_path: bool,
+    pub timeout: Duration,
 }
 
-pub const LINK_HANDLER: Handler = Handler { module: "link.js", export: "handleLink", answers_path: false };
+pub const LINK_HANDLER: Handler = Handler { module: "link.js", export: "handleLink", answers_path: false, timeout: Duration::from_secs(30) };
 
 pub enum Answer {
     Pass,
@@ -1790,10 +1791,11 @@ pub fn call_handler(
     cx: &mut App,
 ) -> impl std::future::Future<Output = anyhow::Result<Answer>> + use<> {
     use std::{future::{Future, poll_fn}, pin::pin, task::Poll};
-    let Handler { module, export, answers_path } = handler;
+    let Handler { module, export, answers_path, timeout } = handler;
     let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
     let call = herdr_shell::ShellRuntime::call_module(dir, module, export, payload, Rc::new(policy), window, cx);
-    let timeout = cx.background_executor().timer(Duration::from_secs(30));
+    let seconds = timeout.as_secs();
+    let timeout = cx.background_executor().timer(timeout);
     async move {
         let mut call = pin!(call);
         let mut timeout = pin!(timeout);
@@ -1801,7 +1803,7 @@ pub fn call_handler(
             if let Poll::Ready(result) = call.as_mut().poll(cx) {
                 return Poll::Ready(result);
             }
-            timeout.as_mut().poll(cx).map(|()| Err(anyhow::anyhow!("{export} did not answer within 30 seconds.")))
+            timeout.as_mut().poll(cx).map(|()| Err(anyhow::anyhow!("{export} did not answer within {seconds} seconds.")))
         }).await?;
         match answer.as_str() {
             "handled" => Ok(Answer::Handled(None)),
